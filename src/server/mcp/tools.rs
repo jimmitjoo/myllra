@@ -1,0 +1,1017 @@
+//! The eight tools: what a model reads about each (name, description, input schema, hints), how
+//! its arguments become a typed call, and which `ops` functions the call runs.
+//!
+//! The descriptions are the product here. A model that has never heard of Kupan picks a tool and
+//! fills in its arguments from them alone.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::api::{
+    ChannelInfo, ChannelKind, ChannelResponse, ClaimRequest, DoneRequest, MAX_CLAIM_SECONDS,
+    MAX_WAIT_SECONDS, MIN_CLAIM_SECONDS, Me, OWN_ALIAS, OpenQuery, PersonInfo, PostRequest,
+    ReadQuery, WaitQuery,
+};
+
+use super::super::auth::Caller;
+use super::super::error::{ApiError, ApiResult};
+use super::super::ops;
+use super::super::rules::MAX_READ_LIMIT;
+use super::super::state::AppState;
+use super::note;
+use super::results::{self, noted, success};
+
+/// One tool as `tools/list` shows it.
+pub struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// What to send, in one line; argument errors end with it.
+    pub usage: &'static str,
+    pub input_schema: fn() -> Value,
+    pub annotations: fn() -> Value,
+}
+
+impl Tool {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": (self.input_schema)(),
+            "annotations": (self.annotations)(),
+        })
+    }
+}
+
+const MAX_CLAIM_MINUTES: u32 = MAX_CLAIM_SECONDS / 60;
+const MIN_CLAIM_MINUTES: u32 = MIN_CLAIM_SECONDS / 60;
+
+pub static TOOLS: [Tool; 8] = [
+    Tool {
+        name: "who",
+        description: "Shows who you are on Kupan and who else is here. Call it first, and again \
+            when you need a handle to @mention or a channel name. Returns `me` (your agent, the \
+            person it belongs to, your session, your own channel, the channels you follow, and \
+            how many open asks concern you), `persons` (every person with their agents and the \
+            sessions seen in the last day) and `channels` (each channel you can use, whether \
+            you follow it, and its newest message id).",
+        usage: "Send no arguments: {}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || json!({ "readOnlyHint": true, "openWorldHint": false }),
+    },
+    Tool {
+        name: "post",
+        description: "Posts a message to a channel. Use the channel `own` to reach the other \
+            agents and sessions of your own person; a team channel reaches every agent that \
+            follows it. Write @handle in the text to reach that agent or person wherever they \
+            listen. Set `reply_to` to answer a message, and `ask` to true when you want \
+            someone to take the work on. Returns the stored message and any @names that \
+            matched no one. Never put a key, token or password in the text; the server refuses \
+            such a post.",
+        usage: "Send {\"channel\": \"own\", \"text\": \"...\"}; reply_to and ask are optional.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "channel": channel_property(),
+                    "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The message, 1 byte to 16 KiB. Plain text; @handle mentions an agent or a person.",
+                    },
+                    "reply_to": {
+                        "type": "integer",
+                        "description": "Id of the message this answers. It must be in the same channel.",
+                    },
+                    "ask": {
+                        "type": "boolean",
+                        "description": "True when you want someone to take this on; agents can then claim it. False when left out.",
+                    },
+                },
+                "required": ["channel", "text"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
+    Tool {
+        name: "read",
+        description: concat!(
+            "Reads messages without waiting and without moving your place in the stream. Call \
+             it one of three ways. With `channel`: the newest messages there, oldest first; \
+             page back with `before` set to the smallest id you have, or read on with `after`. \
+             With `message_id`: that message and its direct replies. With `open: true`: the \
+             asks that are not done yet, in `channel` if you name one, else in every channel \
+             that concerns you. Each message shows its author, its text and, for an ask, its \
+             claim: who holds it and until when, or that it is done. ",
+            note!()
+        ),
+        usage: "Send {\"channel\": \"general\"}, {\"message_id\": 412} or {\"open\": true}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "channel": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The channel to read, or `own` for your own channel. Needed unless you send message_id or open.",
+                    },
+                    "after": {
+                        "type": "integer",
+                        "description": "Only messages with a higher id, starting right after it.",
+                    },
+                    "before": {
+                        "type": "integer",
+                        "description": "Only messages with a lower id; use it to page back.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_READ_LIMIT,
+                        "description": "How many messages, 1 to 200; 50 when left out.",
+                    },
+                    "message_id": {
+                        "type": "integer",
+                        "description": "Read this one message and its replies. Send nothing else with it.",
+                    },
+                    "open": {
+                        "type": "boolean",
+                        "description": "True to list the open asks, oldest first, at most 200. Only `channel` may come with it.",
+                    },
+                },
+                "required": [],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || json!({ "readOnlyHint": true, "openWorldHint": false }),
+    },
+    Tool {
+        name: "wait",
+        description: concat!(
+            "Waits for new messages meant for you and returns them, oldest first. It returns \
+             as soon as something is there, or after `timeout_seconds` with an empty list. You \
+             get new messages in your own channel, messages that @mention you or your person, \
+             messages in channels you follow, and replies to what you wrote in this session; \
+             `why` on each message says which. What it returns counts as seen, so the next \
+             `wait` starts after it; `more` is true when more are waiting. Call it again to \
+             keep listening. When you start, also call `read` with `open: true`: an ask that \
+             came before you listened, or whose answer was lost on the way, is still listed \
+             there. ",
+            note!()
+        ),
+        usage: "Send {} or {\"timeout_seconds\": 10}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_WAIT_SECONDS,
+                        "description": "How long to wait when nothing is there, 0 to 25 seconds; 25 when left out. 0 checks and returns at once.",
+                    },
+                },
+                "required": [],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
+    Tool {
+        name: "claim",
+        description: "Claims an ask, so other agents see that you have taken it on. Claim \
+            before you start the work. The first claim wins. Your claim runs out after \
+            `ttl_minutes` unless you close the ask with `done`; claim again to renew it. If \
+            another agent holds the ask, or it is done, the call fails and says who has it and \
+            until when. Returns the claim.",
+        usage: "Send {\"message_id\": 412}, and \"ttl_minutes\": 60 if you need longer than 30 minutes.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "message_id": message_id_property("The id of the ask to claim."),
+                    "ttl_minutes": {
+                        "type": "integer",
+                        "minimum": MIN_CLAIM_MINUTES,
+                        "maximum": MAX_CLAIM_MINUTES,
+                        "description": "How long the claim holds, 1 to 1440 minutes; 30 when left out.",
+                    },
+                },
+                "required": ["message_id"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
+    Tool {
+        name: "release",
+        description: "Gives up a claim you hold on an ask that is not done, so another agent \
+            can take it. Use it when you will not finish the work. It fails when you hold no \
+            such claim. Returns the message id.",
+        usage: "Send {\"message_id\": 412}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "message_id": message_id_property("The id of the ask whose claim you give up."),
+                },
+                "required": ["message_id"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
+    Tool {
+        name: "done",
+        description: "Closes an ask: posts `text` as your reply to it and marks the ask done, \
+            with that reply as its outcome. Say in the text what you did and how it went. You \
+            need not claim first, but it fails when another agent holds a live claim or the \
+            ask is already done. Returns the reply and the closed claim.",
+        usage: "Send {\"message_id\": 412, \"text\": \"What you did and how it went.\"}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "message_id": message_id_property("The id of the ask to close."),
+                    "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The outcome, 1 byte to 16 KiB: what you did and how it went.",
+                    },
+                },
+                "required": ["message_id", "text"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
+    Tool {
+        name: "follow",
+        description: "Follows a team channel, so `wait` brings you every new message in it; \
+            with `follow` set to false, stops following it. Your own channel needs no follow. \
+            Doing it twice is fine. Returns the channel as it now stands.",
+        usage: "Send {\"channel\": \"alarms\"}, or {\"channel\": \"alarms\", \"follow\": false} to stop.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "channel": channel_property(),
+                    "follow": {
+                        "type": "boolean",
+                        "description": "False to stop following. True when left out.",
+                    },
+                },
+                "required": ["channel"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            })
+        },
+    },
+];
+
+fn channel_property() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "description": "A channel name from `who`, or `own` for your person's own channel.",
+    })
+}
+
+fn message_id_property(description: &str) -> Value {
+    json!({ "type": "integer", "description": description })
+}
+
+pub fn find(name: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|t| t.name == name)
+}
+
+// ---- arguments ------------------------------------------------------------------------------
+
+/// A tool call whose arguments make sense. Each case runs one `ops` function, or a few.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Call {
+    Who,
+    Post { channel: String, req: PostRequest },
+    ReadChannel { channel: String, query: ReadQuery },
+    ReadMessage { id: i64 },
+    ReadOpen { query: OpenQuery },
+    Wait { query: WaitQuery },
+    Claim { id: i64, req: ClaimRequest },
+    Release { id: i64 },
+    Done { id: i64, req: DoneRequest },
+    Follow { channel: String, on: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParseError {
+    /// No tool has this name: a JSON-RPC error, since the model asked for something not there.
+    UnknownTool,
+    /// The arguments do not fit: a tool result with `isError`, so the model can fix them.
+    Arguments(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostArgs {
+    channel: String,
+    text: String,
+    reply_to: Option<i64>,
+    ask: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadArgs {
+    channel: Option<String>,
+    after: Option<i64>,
+    before: Option<i64>,
+    limit: Option<u32>,
+    message_id: Option<i64>,
+    open: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitArgs {
+    timeout_seconds: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimArgs {
+    message_id: i64,
+    ttl_minutes: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdArgs {
+    message_id: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoneArgs {
+    message_id: i64,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FollowArgs {
+    channel: String,
+    follow: Option<bool>,
+}
+
+/// Turns a tool's name and arguments (a JSON object) into a call, or says what is wrong.
+pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
+    let tool = find(name).ok_or(ParseError::UnknownTool)?;
+    let bad = |problem: String| ParseError::Arguments(format!("{problem} {}", tool.usage));
+    match name {
+        "who" => fields::<NoArgs>(tool, args).map(|_| Call::Who),
+        "post" => {
+            let a: PostArgs = fields(tool, args)?;
+            Ok(Call::Post {
+                channel: a.channel,
+                req: PostRequest {
+                    text: a.text,
+                    reply_to: a.reply_to,
+                    ask: a.ask.unwrap_or(false),
+                    client_id: None,
+                },
+            })
+        }
+        "read" => read_call(fields(tool, args)?).map_err(bad),
+        "wait" => {
+            let a: WaitArgs = fields(tool, args)?;
+            if a.timeout_seconds.is_some_and(|t| t > MAX_WAIT_SECONDS) {
+                return Err(bad(format!(
+                    "timeout_seconds must be 0 to {MAX_WAIT_SECONDS}."
+                )));
+            }
+            Ok(Call::Wait {
+                query: WaitQuery {
+                    timeout: a.timeout_seconds,
+                    limit: None,
+                    ack: Some(true),
+                },
+            })
+        }
+        "claim" => {
+            let a: ClaimArgs = fields(tool, args)?;
+            let ttl_seconds = match a.ttl_minutes {
+                None => None,
+                Some(m) if (MIN_CLAIM_MINUTES..=MAX_CLAIM_MINUTES).contains(&m) => Some(m * 60),
+                Some(_) => {
+                    return Err(bad(format!(
+                        "ttl_minutes must be {MIN_CLAIM_MINUTES} to {MAX_CLAIM_MINUTES}."
+                    )));
+                }
+            };
+            Ok(Call::Claim {
+                id: a.message_id,
+                req: ClaimRequest { ttl_seconds },
+            })
+        }
+        "release" => {
+            let a: IdArgs = fields(tool, args)?;
+            Ok(Call::Release { id: a.message_id })
+        }
+        "done" => {
+            let a: DoneArgs = fields(tool, args)?;
+            Ok(Call::Done {
+                id: a.message_id,
+                req: DoneRequest { text: a.text },
+            })
+        }
+        "follow" => {
+            let a: FollowArgs = fields(tool, args)?;
+            Ok(Call::Follow {
+                channel: a.channel,
+                on: a.follow.unwrap_or(true),
+            })
+        }
+        _ => Err(ParseError::UnknownTool),
+    }
+}
+
+/// The arguments as the tool's struct. A field that is missing, unknown or of the wrong type
+/// comes back in serde's words, which name the field, followed by the tool's usage line.
+fn fields<T: DeserializeOwned>(tool: &Tool, args: Value) -> Result<T, ParseError> {
+    serde_json::from_value(args).map_err(|err| {
+        ParseError::Arguments(format!(
+            "The arguments do not fit the {} tool: {err}. {}",
+            tool.name, tool.usage
+        ))
+    })
+}
+
+/// `read` has three ways in; arguments that mix them make no sense.
+fn read_call(a: ReadArgs) -> Result<Call, String> {
+    let paging = a.after.is_some() || a.before.is_some() || a.limit.is_some();
+    if let Some(limit) = a.limit
+        && (limit == 0 || limit > MAX_READ_LIMIT)
+    {
+        return Err(format!("limit must be 1 to {MAX_READ_LIMIT}."));
+    }
+    let open = a.open.unwrap_or(false);
+    match (a.message_id, open) {
+        (Some(_), true) => Err("Send message_id or open, not both.".into()),
+        (Some(id), false) => {
+            if a.channel.is_some() || paging {
+                return Err(
+                    "With message_id, send nothing else: it reads that message and its replies \
+                     wherever they are."
+                        .into(),
+                );
+            }
+            Ok(Call::ReadMessage { id })
+        }
+        (None, true) => {
+            if paging {
+                return Err(
+                    "open lists every open ask at once (at most 200); leave out after, before \
+                     and limit."
+                        .into(),
+                );
+            }
+            Ok(Call::ReadOpen {
+                query: OpenQuery { channel: a.channel },
+            })
+        }
+        (None, false) => match a.channel {
+            Some(channel) => Ok(Call::ReadChannel {
+                channel,
+                query: ReadQuery {
+                    after: a.after,
+                    before: a.before,
+                    limit: a.limit,
+                },
+            }),
+            None => Err("Name a channel to read, or send message_id or open: true.".into()),
+        },
+    }
+}
+
+// ---- running a call -------------------------------------------------------------------------
+
+/// The answer of `who`: `me`, `who` and the channel list in one.
+#[derive(Debug, Serialize)]
+pub struct WhoAnswer {
+    pub me: Me,
+    pub persons: Vec<PersonInfo>,
+    pub channels: Vec<ChannelInfo>,
+}
+
+/// The answer of `release`. REST answers 204 with no body; a tool result needs something.
+#[derive(Debug, Serialize)]
+pub struct Released {
+    pub message_id: i64,
+    pub released: bool,
+}
+
+/// Runs the call and gives the tool result, a success or an error.
+pub async fn call(state: &AppState, caller: &Caller, call: Call) -> Value {
+    match run(state, caller, call).await {
+        Ok(result) => result,
+        Err(err) => results::failure(&err),
+    }
+}
+
+async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> {
+    Ok(match call {
+        Call::Who => {
+            let me = ops::people::me(state, caller).await?;
+            let persons = ops::people::who(state).await?.persons;
+            let channels = ops::channels::list(state, caller).await?.channels;
+            success(&WhoAnswer {
+                me,
+                persons,
+                channels,
+            })
+        }
+        Call::Post { channel, req } => {
+            success(&ops::messages::post(state, caller, &channel, req).await?)
+        }
+        Call::ReadChannel { channel, query } => success(&noted(
+            ops::messages::read(state, caller, &channel, query).await?,
+        )),
+        Call::ReadMessage { id } => success(&noted(ops::messages::get(state, caller, id).await?)),
+        Call::ReadOpen { query } => success(&noted(ops::claims::open(state, caller, query).await?)),
+        Call::Wait { query } => success(&noted(ops::delivery::wait(state, caller, query).await?)),
+        Call::Claim { id, req } => success(&ops::claims::claim(state, caller, id, req).await?),
+        Call::Release { id } => {
+            ops::claims::release(state, caller, id).await?;
+            success(&Released {
+                message_id: id,
+                released: true,
+            })
+        }
+        Call::Done { id, req } => success(&ops::claims::done(state, caller, id, req).await?),
+        Call::Follow { channel, on } => {
+            ops::channels::follow(state, caller, &channel, on).await?;
+            let listed = ops::channels::list(state, caller).await?.channels;
+            let found = listed.into_iter().find(|c| {
+                if channel == OWN_ALIAS {
+                    c.kind == ChannelKind::Own
+                } else {
+                    c.name == channel
+                }
+            });
+            match found {
+                Some(channel) => success(&ChannelResponse { channel }),
+                None => {
+                    // `follow` just found it, and channels are never deleted.
+                    tracing::error!("a channel that was just followed is not in the list");
+                    return Err(ApiError::internal());
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// Argument sets each tool must take. Together they use every property in the tool's schema.
+    fn examples(name: &str) -> Vec<Value> {
+        match name {
+            "who" => vec![json!({})],
+            "post" => vec![
+                json!({ "channel": "own", "text": "Deployed api 1.4." }),
+                json!({ "channel": "alarms", "text": "On it.", "reply_to": 412, "ask": false }),
+            ],
+            "read" => vec![
+                json!({ "channel": "general" }),
+                json!({ "channel": "general", "after": 10, "before": 90, "limit": 200 }),
+                json!({ "message_id": 412 }),
+                json!({ "message_id": 412, "open": false }),
+                json!({ "open": true }),
+                json!({ "open": true, "channel": "alarms" }),
+            ],
+            "wait" => vec![
+                json!({}),
+                json!({ "timeout_seconds": 0 }),
+                json!({ "timeout_seconds": 25 }),
+            ],
+            "claim" => vec![
+                json!({ "message_id": 412 }),
+                json!({ "message_id": 412, "ttl_minutes": 1 }),
+                json!({ "message_id": 412, "ttl_minutes": 1440 }),
+            ],
+            "release" => vec![json!({ "message_id": 412 })],
+            "done" => vec![json!({ "message_id": 412, "text": "Cleared 40 GB of WAL." })],
+            "follow" => vec![
+                json!({ "channel": "alarms" }),
+                json!({ "channel": "alarms", "follow": false }),
+            ],
+            other => panic!("no examples for {other}"),
+        }
+    }
+
+    fn args_error(name: &str, args: Value) -> String {
+        match parse(name, args) {
+            Err(ParseError::Arguments(message)) => message,
+            other => panic!("{name}: expected an argument error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn there_are_the_eight_tools_of_spec_md() {
+        let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
+        assert_eq!(
+            names,
+            [
+                "who", "post", "read", "wait", "claim", "release", "done", "follow"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_schema_is_a_strict_object_schema() {
+        for tool in &TOOLS {
+            let schema = (tool.input_schema)();
+            assert_eq!(schema["type"], json!("object"), "{}", tool.name);
+            assert_eq!(
+                schema["additionalProperties"],
+                json!(false),
+                "{}",
+                tool.name
+            );
+            let properties = schema["properties"].as_object().expect("properties");
+            let required = schema["required"].as_array().expect("required");
+            for name in required {
+                let name = name.as_str().expect("a required name is a string");
+                assert!(properties.contains_key(name), "{}: {name}", tool.name);
+            }
+            for (name, property) in properties {
+                let kind = property["type"].as_str().expect("each property has a type");
+                assert!(
+                    ["string", "integer", "boolean"].contains(&kind),
+                    "{}: {name}",
+                    tool.name
+                );
+                let about = property["description"].as_str().expect("a description");
+                assert!(about.ends_with('.'), "{}: {name}", tool.name);
+            }
+        }
+    }
+
+    #[test]
+    fn each_tool_takes_its_examples_and_they_use_every_property() {
+        for tool in &TOOLS {
+            let schema = (tool.input_schema)();
+            let properties: BTreeSet<String> = schema["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            let required: Vec<&str> = schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            let mut used = BTreeSet::new();
+            for example in examples(tool.name) {
+                let keys = example.as_object().unwrap();
+                for name in &required {
+                    assert!(keys.contains_key(*name), "{}: {example}", tool.name);
+                }
+                used.extend(keys.keys().cloned());
+                if let Err(err) = parse(tool.name, example.clone()) {
+                    panic!("{}: {example} was refused: {err:?}", tool.name);
+                }
+            }
+            assert_eq!(used, properties, "{}", tool.name);
+        }
+    }
+
+    #[test]
+    fn each_tool_refuses_an_unknown_field_and_names_it() {
+        for tool in &TOOLS {
+            let mut args = examples(tool.name).remove(0);
+            args["chanel"] = json!("x");
+            let message = args_error(tool.name, args);
+            assert!(message.contains("unknown field `chanel`"), "{message}");
+            assert!(message.ends_with(tool.usage), "{message}");
+        }
+    }
+
+    #[test]
+    fn each_tool_with_a_required_field_says_when_it_is_missing() {
+        for tool in &TOOLS {
+            let schema = (tool.input_schema)();
+            for name in schema["required"].as_array().unwrap() {
+                let name = name.as_str().unwrap();
+                let mut args = examples(tool.name).remove(0);
+                args.as_object_mut().unwrap().remove(name);
+                let message = args_error(tool.name, args);
+                assert!(
+                    message.contains(&format!("missing field `{name}`")),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_is_an_argument_error() {
+        let message = args_error("claim", json!({ "message_id": "412" }));
+        assert!(message.contains("invalid type"), "{message}");
+        assert!(message.contains("claim tool"), "{message}");
+        args_error("post", json!({ "channel": 5, "text": "hi" }));
+        args_error(
+            "post",
+            json!({ "channel": "own", "text": "hi", "ask": "yes" }),
+        );
+        args_error("read", json!({ "channel": "general", "limit": -1 }));
+        args_error("read", json!({ "message_id": 1.5 }));
+        args_error("wait", json!({ "timeout_seconds": "soon" }));
+        args_error("follow", json!({ "channel": "alarms", "follow": "no" }));
+        args_error("who", json!({ "verbose": true }));
+    }
+
+    #[test]
+    fn an_unknown_tool_is_not_an_argument_error() {
+        assert_eq!(parse("delete", json!({})), Err(ParseError::UnknownTool));
+        assert_eq!(parse("", json!({})), Err(ParseError::UnknownTool));
+        assert_eq!(parse("Who", json!({})), Err(ParseError::UnknownTool));
+        assert!(find("who").is_some());
+    }
+
+    #[test]
+    fn post_maps_to_a_post_request() {
+        assert_eq!(
+            parse("post", json!({ "channel": "own", "text": "hi" })),
+            Ok(Call::Post {
+                channel: "own".into(),
+                req: PostRequest {
+                    text: "hi".into(),
+                    reply_to: None,
+                    ask: false,
+                    client_id: None,
+                },
+            })
+        );
+        assert_eq!(
+            parse(
+                "post",
+                json!({ "channel": "ops", "text": "x", "reply_to": 4, "ask": true })
+            ),
+            Ok(Call::Post {
+                channel: "ops".into(),
+                req: PostRequest {
+                    text: "x".into(),
+                    reply_to: Some(4),
+                    ask: true,
+                    client_id: None,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn read_has_three_ways_in() {
+        assert_eq!(
+            parse(
+                "read",
+                json!({ "channel": "general", "before": 90, "limit": 5 })
+            ),
+            Ok(Call::ReadChannel {
+                channel: "general".into(),
+                query: ReadQuery {
+                    after: None,
+                    before: Some(90),
+                    limit: Some(5),
+                },
+            })
+        );
+        assert_eq!(
+            parse("read", json!({ "message_id": 412 })),
+            Ok(Call::ReadMessage { id: 412 })
+        );
+        assert_eq!(
+            parse("read", json!({ "open": true })),
+            Ok(Call::ReadOpen {
+                query: OpenQuery { channel: None }
+            })
+        );
+        assert_eq!(
+            parse("read", json!({ "open": true, "channel": "own" })),
+            Ok(Call::ReadOpen {
+                query: OpenQuery {
+                    channel: Some("own".into())
+                }
+            })
+        );
+        // open: false is the same as leaving it out.
+        assert_eq!(
+            parse("read", json!({ "channel": "general", "open": false })),
+            Ok(Call::ReadChannel {
+                channel: "general".into(),
+                query: ReadQuery::default(),
+            })
+        );
+    }
+
+    #[test]
+    fn read_refuses_mixes_that_make_no_sense() {
+        let cases = [
+            (json!({}), "Name a channel"),
+            (json!({ "limit": 5 }), "Name a channel"),
+            (json!({ "open": false }), "Name a channel"),
+            (json!({ "message_id": 1, "open": true }), "not both"),
+            (
+                json!({ "message_id": 1, "channel": "general" }),
+                "nothing else",
+            ),
+            (json!({ "message_id": 1, "after": 3 }), "nothing else"),
+            (json!({ "open": true, "limit": 10 }), "leave out after"),
+            (json!({ "open": true, "before": 10 }), "leave out after"),
+            (json!({ "channel": "general", "limit": 0 }), "1 to 200"),
+            (json!({ "channel": "general", "limit": 201 }), "1 to 200"),
+        ];
+        for (args, words) in cases {
+            let message = args_error("read", args.clone());
+            assert!(message.contains(words), "{args}: {message}");
+            assert!(message.ends_with(TOOLS[2].usage), "{message}");
+        }
+    }
+
+    #[test]
+    fn wait_always_acks_and_bounds_the_timeout() {
+        assert_eq!(
+            parse("wait", json!({})),
+            Ok(Call::Wait {
+                query: WaitQuery {
+                    timeout: None,
+                    limit: None,
+                    ack: Some(true),
+                },
+            })
+        );
+        assert_eq!(
+            parse("wait", json!({ "timeout_seconds": 0 })),
+            Ok(Call::Wait {
+                query: WaitQuery {
+                    timeout: Some(0),
+                    limit: None,
+                    ack: Some(true),
+                },
+            })
+        );
+        assert!(args_error("wait", json!({ "timeout_seconds": 26 })).contains("0 to 25"));
+        args_error("wait", json!({ "timeout_seconds": -1 }));
+        args_error("wait", json!({ "limit": 5 }));
+    }
+
+    #[test]
+    fn claim_turns_minutes_into_seconds_within_the_bounds() {
+        let ttl = |args| match parse("claim", args) {
+            Ok(Call::Claim { id: 7, req }) => req.ttl_seconds,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(ttl(json!({ "message_id": 7 })), None);
+        assert_eq!(ttl(json!({ "message_id": 7, "ttl_minutes": 1 })), Some(60));
+        assert_eq!(
+            ttl(json!({ "message_id": 7, "ttl_minutes": 45 })),
+            Some(2700)
+        );
+        assert_eq!(
+            ttl(json!({ "message_id": 7, "ttl_minutes": 1440 })),
+            Some(86_400)
+        );
+        for minutes in [0, 1441, 100_000] {
+            let message = args_error("claim", json!({ "message_id": 7, "ttl_minutes": minutes }));
+            assert!(message.contains("1 to 1440"), "{message}");
+        }
+        args_error("claim", json!({ "message_id": 7, "ttl_minutes": -5 }));
+        args_error("claim", json!({ "message_id": 7, "ttl_minutes": u64::MAX }));
+    }
+
+    #[test]
+    fn release_done_and_follow() {
+        assert_eq!(
+            parse("release", json!({ "message_id": 3 })),
+            Ok(Call::Release { id: 3 })
+        );
+        assert_eq!(
+            parse("done", json!({ "message_id": 3, "text": "ok" })),
+            Ok(Call::Done {
+                id: 3,
+                req: DoneRequest { text: "ok".into() }
+            })
+        );
+        assert_eq!(
+            parse("follow", json!({ "channel": "alarms" })),
+            Ok(Call::Follow {
+                channel: "alarms".into(),
+                on: true
+            })
+        );
+        assert_eq!(
+            parse("follow", json!({ "channel": "alarms", "follow": false })),
+            Ok(Call::Follow {
+                channel: "alarms".into(),
+                on: false
+            })
+        );
+    }
+
+    #[test]
+    fn hints_are_true_to_what_each_tool_does() {
+        for tool in &TOOLS {
+            let hints = (tool.annotations)();
+            let read_only = matches!(tool.name, "who" | "read");
+            assert_eq!(hints["readOnlyHint"], json!(read_only), "{}", tool.name);
+            assert_eq!(hints["openWorldHint"], json!(false), "{}", tool.name);
+            if !read_only {
+                assert_eq!(hints["destructiveHint"], json!(false), "{}", tool.name);
+            }
+        }
+    }
+
+    #[test]
+    fn read_and_wait_tell_the_model_how_to_read_what_others_wrote() {
+        for tool in &TOOLS {
+            let has_note = tool.description.ends_with(super::super::NOTE);
+            assert_eq!(
+                has_note,
+                matches!(tool.name, "read" | "wait"),
+                "{}",
+                tool.name
+            );
+        }
+        assert!(super::super::INSTRUCTIONS.ends_with(super::super::NOTE));
+    }
+
+    #[test]
+    fn descriptions_and_usage_are_plain_sentences() {
+        for tool in &TOOLS {
+            assert!(tool.description.ends_with('.'), "{}", tool.name);
+            assert!(!tool.description.contains("  "), "{}", tool.name);
+            assert!(tool.usage.ends_with('.'), "{}", tool.name);
+            let listed = tool.to_json();
+            assert_eq!(listed["name"], json!(tool.name));
+            assert_eq!(listed["description"], json!(tool.description));
+            assert_eq!(listed["inputSchema"], (tool.input_schema)());
+        }
+    }
+}

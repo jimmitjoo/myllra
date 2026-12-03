@@ -1,0 +1,181 @@
+//! In-memory limits, per server process: how fast an agent or a hook may post, and how often a
+//! "last seen" time is worth writing.
+
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// An agent posts at most this many messages a minute, `done` included.
+pub const AGENT_POSTS_PER_MINUTE: usize = 120;
+/// A hook posts at most this many messages a minute.
+pub const HOOK_POSTS_PER_MINUTE: usize = 60;
+/// A "last seen" stamp is written at most this often for one agent or key.
+pub const SEEN_EVERY: Duration = Duration::from_secs(60);
+
+const MINUTE: Duration = Duration::from_secs(60);
+/// Past this many tracked keys, the ones with no recent hit are dropped.
+const PRUNE_ABOVE: usize = 10_000;
+
+/// A sliding window: at most `max` hits in any `window`. It keeps the time of each hit, so the
+/// answer is exact, and a caller that is turned away learns when the oldest hit leaves.
+pub struct RateLimiter<K> {
+    max: usize,
+    window: Duration,
+    hits: Mutex<HashMap<K, VecDeque<Instant>>>,
+}
+
+impl<K: Hash + Eq + Copy> RateLimiter<K> {
+    pub fn per_minute(max: usize) -> Self {
+        Self {
+            max,
+            window: MINUTE,
+            hits: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Counts a hit for `key` now. `Err` carries whole seconds until a hit can pass again.
+    pub fn hit(&self, key: K) -> Result<(), u64> {
+        self.hit_at(key, Instant::now())
+    }
+
+    pub fn hit_at(&self, key: K, now: Instant) -> Result<(), u64> {
+        let mut map = lock(&self.hits);
+        if map.len() > PRUNE_ABOVE {
+            let window = self.window;
+            map.retain(|_, hits| {
+                hits.back()
+                    .is_some_and(|last| now.saturating_duration_since(*last) < window)
+            });
+        }
+        let hits = map.entry(key).or_default();
+        while hits
+            .front()
+            .is_some_and(|first| now.saturating_duration_since(*first) >= self.window)
+        {
+            hits.pop_front();
+        }
+        if hits.len() >= self.max {
+            let wait = hits.front().map_or(self.window, |first| {
+                (*first + self.window).saturating_duration_since(now)
+            });
+            return Err(whole_seconds(wait));
+        }
+        hits.push_back(now);
+        Ok(())
+    }
+}
+
+/// Answers "is it time to write again?" at most once per `every` for each id.
+pub struct Throttle {
+    every: Duration,
+    last: Mutex<HashMap<i64, Instant>>,
+}
+
+impl Throttle {
+    pub fn new(every: Duration) -> Self {
+        Self {
+            every,
+            last: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn due(&self, id: i64) -> bool {
+        self.due_at(id, Instant::now())
+    }
+
+    pub fn due_at(&self, id: i64, now: Instant) -> bool {
+        let mut map = lock(&self.last);
+        match map.get(&id) {
+            Some(last) if now.saturating_duration_since(*last) < self.every => false,
+            _ => {
+                map.insert(id, now);
+                true
+            }
+        }
+    }
+}
+
+/// Rounds up, and never answers 0: a `Retry-After: 0` invites a retry that fails again.
+fn whole_seconds(wait: Duration) -> u64 {
+    let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    secs.max(1)
+}
+
+/// A panic while the lock was held leaves counts that are still good enough; go on with them.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_up_to_max_then_refuses() {
+        let limiter = RateLimiter::per_minute(3);
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            assert!(limiter.hit_at(1, t0).is_ok());
+        }
+        assert_eq!(limiter.hit_at(1, t0), Err(60));
+    }
+
+    #[test]
+    fn keys_are_counted_apart() {
+        let limiter = RateLimiter::per_minute(1);
+        let t0 = Instant::now();
+        assert!(limiter.hit_at(1, t0).is_ok());
+        assert!(limiter.hit_at(2, t0).is_ok());
+        assert!(limiter.hit_at(1, t0).is_err());
+    }
+
+    #[test]
+    fn the_window_slides() {
+        let limiter = RateLimiter::per_minute(2);
+        let t0 = Instant::now();
+        assert!(limiter.hit_at(7, t0).is_ok());
+        assert!(limiter.hit_at(7, t0 + Duration::from_secs(30)).is_ok());
+        // At 45 s both hits are inside the window; the first leaves at 60 s.
+        assert_eq!(limiter.hit_at(7, t0 + Duration::from_secs(45)), Err(15));
+        assert!(limiter.hit_at(7, t0 + Duration::from_secs(60)).is_ok());
+        assert!(limiter.hit_at(7, t0 + Duration::from_secs(61)).is_err());
+        assert!(limiter.hit_at(7, t0 + Duration::from_secs(90)).is_ok());
+    }
+
+    #[test]
+    fn retry_after_rounds_up_and_is_at_least_one() {
+        let limiter = RateLimiter::per_minute(1);
+        let t0 = Instant::now();
+        assert!(limiter.hit_at(1, t0).is_ok());
+        assert_eq!(
+            limiter.hit_at(1, t0 + Duration::from_millis(59_500)),
+            Err(1)
+        );
+        assert_eq!(limiter.hit_at(1, t0 + Duration::from_millis(500)), Err(60));
+    }
+
+    #[test]
+    fn a_refused_hit_is_not_counted() {
+        let limiter = RateLimiter::per_minute(1);
+        let t0 = Instant::now();
+        assert!(limiter.hit_at(1, t0).is_ok());
+        for s in 1..10 {
+            assert!(limiter.hit_at(1, t0 + Duration::from_secs(s)).is_err());
+        }
+        assert!(limiter.hit_at(1, t0 + Duration::from_secs(60)).is_ok());
+    }
+
+    #[test]
+    fn throttle_fires_once_per_period() {
+        let throttle = Throttle::new(Duration::from_secs(60));
+        let t0 = Instant::now();
+        assert!(throttle.due_at(1, t0));
+        assert!(!throttle.due_at(1, t0 + Duration::from_secs(59)));
+        assert!(throttle.due_at(2, t0));
+        assert!(throttle.due_at(1, t0 + Duration::from_secs(60)));
+        assert!(!throttle.due_at(1, t0 + Duration::from_secs(61)));
+    }
+}

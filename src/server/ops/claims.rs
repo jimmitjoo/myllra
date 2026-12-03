@@ -1,0 +1,264 @@
+//! Asks, claims and outcomes. SPEC.md, "Asks, claims and outcomes", gives the rules.
+
+use crate::api::{
+    ClaimRequest, ClaimResponse, ClaimState, DoneRequest, DoneResponse, MessagesResponse, OpenQuery,
+};
+
+use super::super::auth::Caller;
+use super::super::error::{ApiError, ApiResult};
+use super::super::rules;
+use super::super::state::AppState;
+use super::access;
+use super::messages::refuse_secrets;
+use super::render::{self, MESSAGE_SELECT, MessageRow};
+use super::write::{self, NewAuthor, NewMessage};
+
+/// The most asks `open` lists.
+const MAX_OPEN: i64 = 200;
+
+/// Takes the claim when there is none, renews it for the agent that holds it, or takes over one
+/// that ran out. A done claim and a live claim of another agent are left alone, and then no row
+/// comes back. One statement, so of agents that claim at once exactly one wins.
+const CLAIM_UPSERT: &str = "
+insert into claims (message_id, agent_id, session, claimed_at, expires_at)
+values ($1, $2, $3, now(), now() + make_interval(secs => $4))
+on conflict (message_id) do update
+   set agent_id = excluded.agent_id,
+       session = excluded.session,
+       claimed_at = case when claims.agent_id = excluded.agent_id
+                         then claims.claimed_at else excluded.claimed_at end,
+       expires_at = excluded.expires_at
+ where claims.done_at is null
+   and (claims.agent_id = excluded.agent_id or claims.expires_at <= now())
+returning message_id
+";
+
+/// An open ask that `wait` would hand this caller for being in the own channel, mentioning it,
+/// or being in a channel it follows. `$1` agent, `$2` person; `m` message, `ch` channel.
+/// `open` and `Me.open_asks` both use it, so they always agree.
+const OPEN_FOR_CALLER: &str = "
+m.ask and m.redacted_at is null
+and not exists (select 1 from claims d where d.message_id = m.id and d.done_at is not null)
+and (ch.kind = 'team' or ch.owner_id = $2)
+and (ch.kind = 'own'
+     or $1 = any(m.mention_agents) or $2 = any(m.mention_persons)
+     or exists (select 1 from follows f where f.agent_id = $1 and f.channel_id = m.channel_id))
+";
+
+/// An open ask in channel `$1`.
+const OPEN_IN_CHANNEL: &str = "
+m.channel_id = $1 and m.ask and m.redacted_at is null
+and not exists (select 1 from claims d where d.message_id = m.id and d.done_at is not null)
+";
+
+/// How many times `claim` tries again when the claim changed under it.
+const CLAIM_TRIES: usize = 3;
+
+/// `POST /api/v1/messages/{id}/claim`.
+pub async fn claim(
+    state: &AppState,
+    caller: &Caller,
+    id: i64,
+    req: ClaimRequest,
+) -> ApiResult<ClaimResponse> {
+    let ttl = rules::claim_seconds(req.ttl_seconds)?;
+    let msg = access::message(state, caller, id).await?;
+    if !msg.is_open_to_claims() {
+        return Err(ApiError::not_an_ask());
+    }
+    for _ in 0..CLAIM_TRIES {
+        let won: Option<i64> = sqlx::query_scalar(CLAIM_UPSERT)
+            .bind(id)
+            .bind(caller.agent_id)
+            .bind(&caller.session)
+            .bind(f64::from(ttl))
+            .fetch_optional(&state.db)
+            .await?;
+        let current = render::claim_of(&state.db, id).await?;
+        if won.is_some() {
+            return current.map(|claim| ClaimResponse { claim }).ok_or_else(|| {
+                tracing::error!(id, "a claim the server just made is gone");
+                ApiError::internal()
+            });
+        }
+        match current {
+            Some(c) if c.state == ClaimState::Done => return Err(ApiError::already_done(c)),
+            Some(c) if c.state == ClaimState::Held && c.agent != caller.handle => {
+                return Err(ApiError::claimed(c));
+            }
+            // It ran out, went away or turned ours since the statement ran: try again.
+            _ => {}
+        }
+    }
+    match render::claim_of(&state.db, id).await? {
+        Some(c) => Err(ApiError::claimed(c)),
+        None => Err(ApiError::conflict(
+            "The claim kept changing while you claimed it; try again.",
+        )),
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct LockedClaim {
+    agent_id: i64,
+    done: bool,
+    expired: bool,
+}
+
+/// `POST /api/v1/messages/{id}/done`: posts the outcome as a reply and closes the ask, both in
+/// one transaction. The caller need not have claimed first.
+pub async fn done(
+    state: &AppState,
+    caller: &Caller,
+    id: i64,
+    req: DoneRequest,
+) -> ApiResult<DoneResponse> {
+    let msg = access::message(state, caller, id).await?;
+    if !msg.is_open_to_claims() {
+        return Err(ApiError::not_an_ask());
+    }
+    rules::text(&req.text)?;
+    refuse_secrets(&req.text)?;
+    state
+        .agent_posts
+        .hit(caller.agent_id)
+        .map_err(ApiError::rate_limited)?;
+    let mentions = write::resolve_mentions(&state.db, &req.text).await?;
+
+    let mut tx = state.db.begin().await?;
+    // Make sure a row exists, then lock it. A row this inserts is gone again on rollback.
+    sqlx::query(
+        "insert into claims (message_id, agent_id, session, expires_at)
+         values ($1, $2, $3, now())
+         on conflict (message_id) do nothing",
+    )
+    .bind(id)
+    .bind(caller.agent_id)
+    .bind(&caller.session)
+    .execute(&mut *tx)
+    .await?;
+    let locked: LockedClaim = sqlx::query_as(
+        "select agent_id, (done_at is not null) as done, (expires_at <= now()) as expired
+           from claims where message_id = $1 for update",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if locked.done || (locked.agent_id != caller.agent_id && !locked.expired) {
+        tx.rollback().await?;
+        let claim = render::claim_of(&state.db, id).await?.ok_or_else(|| {
+            tracing::error!(id, "a claim that stood in the way is gone");
+            ApiError::internal()
+        })?;
+        return Err(if claim.state == ClaimState::Done {
+            ApiError::already_done(claim)
+        } else {
+            ApiError::claimed(claim)
+        });
+    }
+    let new = NewMessage {
+        channel_id: msg.channel_id,
+        author: NewAuthor::Agent {
+            agent_id: caller.agent_id,
+            session: caller.session.clone(),
+        },
+        text: req.text,
+        reply_to: Some(id),
+        ask: false,
+        mentions,
+        client_id: None,
+        dedup_key: None,
+    };
+    let outcome_id = write::insert(&mut tx, &new).await?.ok_or_else(|| {
+        tracing::error!(id, "the outcome insert wrote nothing");
+        ApiError::internal()
+    })?;
+    sqlx::query(
+        "update claims
+            set agent_id = $2,
+                session = $3,
+                claimed_at = case when agent_id = $2 then claimed_at else now() end,
+                expires_at = greatest(expires_at, now()),
+                done_at = now(),
+                outcome_id = $4
+          where message_id = $1",
+    )
+    .bind(id)
+    .bind(caller.agent_id)
+    .bind(&caller.session)
+    .bind(outcome_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let message = render::message_by_id(&state.db, outcome_id).await?;
+    let claim = render::claim_of(&state.db, id).await?.ok_or_else(|| {
+        tracing::error!(id, "a claim the server just closed is gone");
+        ApiError::internal()
+    })?;
+    Ok(DoneResponse { message, claim })
+}
+
+/// `POST /api/v1/messages/{id}/release`: drops a claim the caller's agent holds and that is not
+/// done. Anything else is 409 `conflict`.
+pub async fn release(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
+    access::message(state, caller, id).await?;
+    let gone = sqlx::query(
+        "delete from claims where message_id = $1 and agent_id = $2 and done_at is null",
+    )
+    .bind(id)
+    .bind(caller.agent_id)
+    .execute(&state.db)
+    .await?;
+    if gone.rows_affected() == 0 {
+        return Err(ApiError::conflict(
+            "Your agent holds no open claim on this message, so there is nothing to release.",
+        ));
+    }
+    Ok(())
+}
+
+/// `GET /api/v1/open`: open asks, oldest first, at most 200.
+pub async fn open(
+    state: &AppState,
+    caller: &Caller,
+    query: OpenQuery,
+) -> ApiResult<MessagesResponse> {
+    let rows: Vec<MessageRow> = match query.channel {
+        Some(name) => {
+            let ch = access::channel(state, caller, &name).await?;
+            let sql = format!("{MESSAGE_SELECT} where {OPEN_IN_CHANNEL} order by m.id limit $2");
+            sqlx::query_as(&sql)
+                .bind(ch.id)
+                .bind(MAX_OPEN)
+                .fetch_all(&state.db)
+                .await?
+        }
+        None => {
+            let sql = format!("{MESSAGE_SELECT} where {OPEN_FOR_CALLER} order by m.id limit $3");
+            sqlx::query_as(&sql)
+                .bind(caller.agent_id)
+                .bind(caller.owner_id)
+                .bind(MAX_OPEN)
+                .fetch_all(&state.db)
+                .await?
+        }
+    };
+    Ok(MessagesResponse {
+        messages: rows.into_iter().map(MessageRow::into_message).collect(),
+    })
+}
+
+/// How many asks `open` without a channel would list, before its cap of 200.
+pub async fn open_count(state: &AppState, caller: &Caller) -> ApiResult<i64> {
+    let sql = format!(
+        "select count(*) from messages m join channels ch on ch.id = m.channel_id
+          where {OPEN_FOR_CALLER}"
+    );
+    let count = sqlx::query_scalar(&sql)
+        .bind(caller.agent_id)
+        .bind(caller.owner_id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(count)
+}

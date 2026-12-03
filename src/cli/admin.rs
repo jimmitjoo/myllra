@@ -1,0 +1,115 @@
+//! `kupan admin`: people, agents, keys and redaction, with the admin token.
+
+use crate::api::{CreateAgentRequest, CreateKeyRequest, CreatePersonRequest};
+use crate::cli::client::Client;
+use crate::cli::config::{self, Env};
+use crate::cli::{
+    AdminCommand, AgentCommand, Fail, Global, KeyCommand, Outcome, PersonCommand, Result, emit,
+    note, render, show_done, show_reply,
+};
+
+/// A client with the admin token. The token comes only from `KUPAN_ADMIN_TOKEN`.
+fn admin_client(global: &Global, env: Env<'_>) -> Result<Client> {
+    let target = config::admin_target(global.url.as_deref(), env).map_err(Fail)?;
+    let session = config::session(global.session.as_deref(), env);
+    Ok(Client::new(&target.url, &target.token, &session)?)
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.is_empty())
+}
+
+pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) -> Result<Outcome> {
+    let client = admin_client(global, env)?;
+    match command {
+        AdminCommand::Person(PersonCommand::Add {
+            handle,
+            name,
+            email,
+        }) => {
+            let request = CreatePersonRequest {
+                handle,
+                name,
+                email: non_empty(email),
+            };
+            let reply = client.admin_create_person(&request).await;
+            show_reply(global, reply, |r| {
+                format!(
+                    "made person {} ({})\n",
+                    render::clean_line(&r.person.handle),
+                    render::clean_line(&r.person.name)
+                )
+            })
+        }
+        AdminCommand::Person(PersonCommand::List) => {
+            let reply = client.admin_persons().await;
+            show_reply(global, reply, |who| render::persons(&who.persons))
+        }
+        AdminCommand::Agent(AgentCommand::Add {
+            handle,
+            owner,
+            name,
+            kind,
+        }) => {
+            let request = CreateAgentRequest {
+                handle,
+                owner,
+                name: non_empty(name),
+                kind: non_empty(kind),
+            };
+            let reply = client.admin_create_agent(&request).await;
+            show_reply(global, reply, |r| {
+                format!(
+                    "made agent {} for {}\n",
+                    render::clean_line(&r.agent.handle),
+                    render::clean_line(&r.agent.owner)
+                )
+            })
+        }
+        AdminCommand::Agent(AgentCommand::Rm { handle }) => {
+            client.admin_remove_agent(&handle).await?;
+            show_done(
+                global,
+                format!(
+                    "removed agent {} and revoked its keys\n",
+                    render::clean_line(&handle)
+                ),
+            )
+        }
+        AdminCommand::Key(KeyCommand::Add { agent, label }) => {
+            let request = CreateKeyRequest {
+                label: non_empty(label),
+            };
+            let reply = client.admin_create_key(&agent, &request).await;
+            if global.json {
+                return show_reply(global, reply, |_| String::new());
+            }
+            let reply = reply?;
+            let key = &reply.value.key;
+            let secret = reply.value.secret.as_deref().ok_or_else(|| {
+                Fail(format!("the server made key {} but sent no secret", key.id))
+            })?;
+            note(&format!(
+                "Made key {} for {}. It is below and is shown only this once. \
+                 The agent saves it with: kupan login --url URL (the key on standard input).",
+                key.id,
+                render::clean_line(&key.agent)
+            ));
+            // Alone on its line, so that key=$(kupan admin key add ...) gets just the key.
+            emit(&format!("{}\n", render::clean_line(secret)))?;
+            Ok(Outcome::Done)
+        }
+        AdminCommand::Key(KeyCommand::List { agent }) => {
+            let reply = client.admin_keys(&agent).await;
+            show_reply(global, reply, |r| render::keys(&r.keys))
+        }
+        AdminCommand::Key(KeyCommand::Revoke { id }) => {
+            client.admin_revoke_key(id).await?;
+            show_done(global, format!("revoked key {id}\n"))
+        }
+        AdminCommand::Redact { id } => {
+            client.admin_redact(id).await?;
+            show_done(global, format!("redacted {id}\n"))
+        }
+    }
+}

@@ -1,0 +1,405 @@
+//! `wait` and `ack`: who gets what, when, and the cursor.
+
+mod common;
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use common::{Api, TestServer};
+use kupan::api::{AckResponse, PostResponse, WaitResponse, Why};
+use serde_json::json;
+
+fn ids(w: &WaitResponse) -> Vec<i64> {
+    w.messages.iter().map(|m| m.id).collect()
+}
+
+/// Fredrik with agents `fredrik-a` and `fredrik-b`, Tobias with `tobias-a`, and the team
+/// channels `general` and `quiet`.
+async fn cast(srv: &TestServer) -> (Api, Api, Api) {
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    let fb = srv.new_agent("fredrik-b", "fredrik").await;
+    let ta = srv.person_with_agent("tobias", "tobias-a").await;
+    srv.create_channel(&ta, "general").await;
+    srv.create_channel(&ta, "quiet").await;
+    (fa, fb, ta)
+}
+
+#[tokio::test]
+async fn each_reason_comes_back_in_why() {
+    let srv = TestServer::start().await;
+    let (fa, fb, ta) = cast(&srv).await;
+    let fa = fa.session("s1");
+    fa.start_cursor().await;
+
+    // own: another agent of the same person posts in the own channel.
+    let own = fb.say("own", "for my sessions").await;
+    // mention, of the agent and of its person.
+    let to_agent = ta.say("quiet", "@fredrik-a look").await;
+    let to_person = ta.say("quiet", "@fredrik look").await;
+    // reply: an answer to a message this session wrote.
+    let mine = fa.say("quiet", "who knows?").await;
+    let reply: PostResponse = ta
+        .post(
+            "channels/quiet/messages",
+            json!({ "text": "I do", "reply_to": mine.id }),
+        )
+        .await
+        .expect(201)
+        .json();
+    // none: a plain message in a channel fa does not follow.
+    ta.say("quiet", "nothing for fredrik").await;
+    // follow, and two reasons at once.
+    fa.follow("general").await;
+    let followed = ta.say("general", "news").await;
+    let both = fb.say("own", "@fredrik-a both").await;
+
+    let got = fa.wait("timeout=0").await;
+    let why: Vec<(i64, Vec<Why>)> = got.messages.iter().map(|m| (m.id, m.why.clone())).collect();
+    assert_eq!(
+        why,
+        vec![
+            (own.id, vec![Why::Own]),
+            (to_agent.id, vec![Why::Mention]),
+            (to_person.id, vec![Why::Mention]),
+            (reply.message.id, vec![Why::Reply]),
+            (followed.id, vec![Why::Follow]),
+            (both.id, vec![Why::Own, Why::Mention]),
+        ]
+    );
+    assert!(!got.more);
+}
+
+#[tokio::test]
+async fn a_reply_reaches_only_the_session_that_wrote() {
+    let srv = TestServer::start().await;
+    let (fa, _fb, ta) = cast(&srv).await;
+    let s1 = fa.session("s1");
+    let s2 = fa.session("s2");
+    s1.start_cursor().await;
+    s2.start_cursor().await;
+    let mine = s1.say("quiet", "question").await;
+    let answer: PostResponse = ta
+        .post(
+            "channels/quiet/messages",
+            json!({ "text": "answer", "reply_to": mine.id }),
+        )
+        .await
+        .expect(201)
+        .json();
+    assert_eq!(ids(&s1.wait("timeout=0").await), vec![answer.message.id]);
+    assert!(s2.wait("timeout=0").await.messages.is_empty());
+}
+
+#[tokio::test]
+async fn a_session_does_not_get_its_own_messages_but_another_session_does() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    let s1 = fa.session("s1");
+    let s2 = fa.session("s2");
+    s1.start_cursor().await;
+    s2.start_cursor().await;
+    let m = s1.say("own", "I changed the API").await;
+    assert!(s1.wait("timeout=0").await.messages.is_empty());
+    let got = s2.wait("timeout=0").await;
+    assert_eq!(ids(&got), vec![m.id]);
+    assert_eq!(got.messages[0].why, vec![Why::Own]);
+}
+
+#[tokio::test]
+async fn a_held_wait_wakes_soon_after_a_post() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _ta) = cast(&srv).await;
+    fa.start_cursor().await;
+    let waiter = fa.clone();
+    let held = tokio::spawn(async move { waiter.wait("timeout=20").await });
+    // Give the wait time to start holding. If it has not yet, it finds the message on its first
+    // look and the test still passes; it then proves less, never something false.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !held.is_finished(),
+        "the wait returned with nothing to return"
+    );
+    // Three seconds leave room for a loaded machine and are still short of the 5-second second
+    // look, so only the notification can have woken the wait in time.
+    let deadline = Duration::from_secs(3);
+    let posted_at = Instant::now();
+    let m = fb.say("own", "wake up").await;
+    let got = tokio::time::timeout(deadline, held)
+        .await
+        .expect("the wait answered within three seconds of the post")
+        .unwrap();
+    assert_eq!(ids(&got), vec![m.id]);
+    assert!(posted_at.elapsed() < deadline);
+}
+
+#[tokio::test]
+async fn a_wait_with_nothing_answers_empty_after_its_timeout() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    let cursor = fa.start_cursor().await;
+    let started = Instant::now();
+    let got = fa.wait("timeout=1").await;
+    let took = started.elapsed();
+    assert!(got.messages.is_empty());
+    assert!(!got.more);
+    assert_eq!(got.cursor, cursor);
+    assert!(took >= Duration::from_secs(1), "answered after {took:?}");
+    assert!(took < Duration::from_secs(4), "answered after {took:?}");
+
+    for bad in [
+        "timeout=26",
+        "limit=0",
+        "limit=101",
+        "timeout=x",
+        "ack=maybe",
+    ] {
+        fa.get(&format!("wait?{bad}"))
+            .await
+            .expect_error(400, "invalid");
+    }
+}
+
+#[tokio::test]
+async fn without_ack_a_message_comes_again() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _) = cast(&srv).await;
+    let start = fa.start_cursor().await;
+    let m1 = fb.say("own", "one").await;
+    let m2 = fb.say("own", "two").await;
+
+    let first = fa.wait("timeout=0").await;
+    assert_eq!(ids(&first), vec![m1.id, m2.id]);
+    assert_eq!(first.cursor, start, "wait without ack leaves the cursor");
+    assert_eq!(ids(&fa.wait("timeout=0").await), vec![m1.id, m2.id]);
+
+    let acked: AckResponse = fa
+        .post("ack", json!({ "up_to": m1.id }))
+        .await
+        .expect(200)
+        .json();
+    assert_eq!(acked.cursor, m1.id);
+    assert_eq!(ids(&fa.wait("timeout=0").await), vec![m2.id]);
+
+    let with_ack = fa.wait("timeout=0&ack=true").await;
+    assert_eq!(ids(&with_ack), vec![m2.id]);
+    assert_eq!(with_ack.cursor, m2.id);
+    assert!(fa.wait("timeout=0").await.messages.is_empty());
+}
+
+#[tokio::test]
+async fn ack_never_moves_back_or_past_the_newest_id() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _) = cast(&srv).await;
+    fa.start_cursor().await;
+    let m1 = fb.say("own", "one").await;
+    let m2 = fb.say("own", "two").await;
+    let ack = |up_to: i64| {
+        let fa = fa.clone();
+        async move {
+            fa.post("ack", json!({ "up_to": up_to }))
+                .await
+                .expect(200)
+                .json::<AckResponse>()
+                .cursor
+        }
+    };
+    assert_eq!(ack(m2.id).await, m2.id);
+    assert_eq!(ack(m1.id).await, m2.id, "never back");
+    assert_eq!(ack(0).await, m2.id);
+    assert_eq!(ack(-5).await, m2.id);
+    assert_eq!(ack(m2.id + 1000).await, m2.id, "never past the newest");
+
+    // The first ack of a new session starts it at the newest id, wherever it points.
+    let fresh = fa.session("fresh");
+    let cursor = fresh
+        .post("ack", json!({ "up_to": 0 }))
+        .await
+        .expect(200)
+        .json::<AckResponse>()
+        .cursor;
+    assert_eq!(cursor, m2.id);
+
+    fa.post("ack", json!({ "up_to": "x" }))
+        .await
+        .expect_error(400, "invalid");
+}
+
+#[tokio::test]
+async fn a_new_session_starts_from_now() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _) = cast(&srv).await;
+    let old = fb.say("own", "before the session").await;
+    let got = fa.session("new").wait("timeout=0").await;
+    assert!(got.messages.is_empty());
+    assert_eq!(got.cursor, old.id);
+    let later = fb.say("own", "after").await;
+    assert_eq!(
+        ids(&fa.session("new").wait("timeout=0").await),
+        vec![later.id]
+    );
+}
+
+#[tokio::test]
+async fn the_cursor_moves_up_after_an_empty_look() {
+    let srv = TestServer::start().await;
+    let (fa, _, ta) = cast(&srv).await;
+    let start = fa.start_cursor().await;
+    let mut last = 0;
+    for i in 0..3 {
+        last = ta.say("quiet", &format!("not for fredrik {i}")).await.id;
+    }
+    let got = fa.wait("timeout=0").await;
+    assert!(got.messages.is_empty());
+    assert!(got.cursor > start);
+    assert_eq!(got.cursor, last);
+
+    // A follow counts from now on: the older messages stay behind the cursor.
+    fa.follow("quiet").await;
+    assert!(fa.wait("timeout=0").await.messages.is_empty());
+    let next = ta.say("quiet", "now it counts").await;
+    assert_eq!(ids(&fa.wait("timeout=0").await), vec![next.id]);
+}
+
+#[tokio::test]
+async fn the_cursor_never_passes_a_message_returned_but_not_acked() {
+    let srv = TestServer::start().await;
+    let (fa, fb, ta) = cast(&srv).await;
+    fa.start_cursor().await;
+    let m = fb.say("own", "for fredrik").await;
+    ta.say("quiet", "not for fredrik").await;
+    let got = fa.wait("timeout=0").await;
+    assert_eq!(ids(&got), vec![m.id]);
+    assert!(got.cursor < m.id);
+    // Still there on the next look.
+    assert_eq!(ids(&fa.wait("timeout=0").await), vec![m.id]);
+}
+
+#[tokio::test]
+async fn limit_and_more() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _) = cast(&srv).await;
+    fa.start_cursor().await;
+    let m1 = fb.say("own", "1").await;
+    let m2 = fb.say("own", "2").await;
+    let m3 = fb.say("own", "3").await;
+    let got = fa.wait("timeout=0&limit=2&ack=true").await;
+    assert_eq!(ids(&got), vec![m1.id, m2.id]);
+    assert!(got.more);
+    assert_eq!(got.cursor, m2.id);
+    let rest = fa.wait("timeout=0&limit=2&ack=true").await;
+    assert_eq!(ids(&rest), vec![m3.id]);
+    assert!(!rest.more);
+}
+
+#[tokio::test]
+async fn messages_from_another_persons_own_channel_never_arrive() {
+    let srv = TestServer::start().await;
+    let (fa, _, ta) = cast(&srv).await;
+    fa.start_cursor().await;
+    ta.say("own", "@fredrik-a you cannot see this").await;
+    assert!(fa.wait("timeout=0").await.messages.is_empty());
+}
+
+#[tokio::test]
+async fn a_held_wait_answers_when_the_server_stops() {
+    let mut srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    fa.start_cursor().await;
+    let waiter = fa.clone();
+    let held = tokio::spawn(async move { waiter.get("wait?timeout=25").await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = Instant::now();
+    srv.shutdown().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "shutdown took {:?}",
+        started.elapsed()
+    );
+    let resp = tokio::time::timeout(Duration::from_secs(5), held)
+        .await
+        .expect("the wait answered")
+        .unwrap()
+        .expect(200);
+    let got: WaitResponse = resp.json();
+    assert!(got.messages.is_empty());
+}
+
+/// Many writers at once, one reader that waits and acks: the reader gets every message once,
+/// with ids that only rise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn under_concurrent_writers_nothing_is_missed_and_ids_rise() {
+    const WRITERS: usize = 8;
+    const EACH: usize = 25;
+    let srv = TestServer::start().await;
+    let reader = srv.person_with_agent("reader", "reader-a").await;
+    srv.create_person("crowd").await;
+    srv.create_channel(&reader, "load").await;
+    reader.follow("load").await;
+    reader.start_cursor().await;
+
+    let mut writers = tokio::task::JoinSet::new();
+    for w in 0..WRITERS {
+        let api = srv.new_agent(&format!("writer-{w}"), "crowd").await;
+        writers.spawn(async move {
+            let mut posted = Vec::new();
+            for i in 0..EACH {
+                posted.push(api.say("load", &format!("w{w} m{i}")).await.id);
+            }
+            posted
+        });
+    }
+
+    let reading = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while seen.len() < WRITERS * EACH && Instant::now() < deadline {
+            let got = reader.wait("timeout=5&limit=100&ack=true").await;
+            seen.extend(ids(&got));
+        }
+        seen
+    });
+
+    let mut posted = HashSet::new();
+    while let Some(ids) = writers.join_next().await {
+        posted.extend(ids.unwrap());
+    }
+    let seen = reading.await.unwrap();
+    assert!(
+        seen.windows(2).all(|w| w[0] < w[1]),
+        "ids did not rise: {seen:?}"
+    );
+    let seen_set: HashSet<i64> = seen.iter().copied().collect();
+    assert_eq!(seen_set.len(), seen.len(), "a message came twice");
+    assert_eq!(seen_set, posted, "the reader missed or invented messages");
+}
+
+#[tokio::test]
+async fn who_leaves_out_a_session_last_seen_over_a_day_ago() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    fa.session("recent").start_cursor().await;
+    fa.session("old").start_cursor().await;
+    sqlx::query(
+        "update cursors set last_seen_at = now() - interval '25 hours' where session = 'old'",
+    )
+    .execute(&srv.pool)
+    .await
+    .unwrap();
+    let who: kupan::api::Who = fa.get("who").await.expect(200).json();
+    let sessions: Vec<&str> = who.persons[0].agents[0]
+        .sessions
+        .iter()
+        .map(|s| s.session.as_str())
+        .collect();
+    assert_eq!(sessions, vec!["recent"]);
+}
+
+#[tokio::test]
+async fn a_blank_session_header_is_the_default_session() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    let me: kupan::api::Me = fa.session("   ").get("me").await.expect(200).json();
+    assert_eq!(me.session, "default");
+    let me: kupan::api::Me = fa.session(" mac/kupan ").get("me").await.expect(200).json();
+    assert_eq!(me.session, "mac/kupan");
+}

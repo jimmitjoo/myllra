@@ -1,0 +1,492 @@
+//! The wire contract: every JSON body the server sends or reads.
+//!
+//! The server, the command line and the MCP tools all use these types, so they cannot drift apart.
+//! SPEC.md says how the server behaves; this file says what the bytes look like.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Every REST route but `/healthz`, `/in/{token}` and `/mcp` lives under this prefix.
+pub const API_PREFIX: &str = "/api/v1";
+/// Request header that names the caller's session. Missing or empty means [`DEFAULT_SESSION`].
+pub const SESSION_HEADER: &str = "kupan-session";
+/// The session of a caller that names none.
+pub const DEFAULT_SESSION: &str = "default";
+/// An agent's key starts with this.
+pub const AGENT_KEY_PREFIX: &str = "kupan_sk_";
+/// A hook's token starts with this.
+pub const HOOK_TOKEN_PREFIX: &str = "kupan_in_";
+/// The channel name that stands for the caller's own channel.
+pub const OWN_ALIAS: &str = "own";
+
+/// The longest text of one message, in bytes of UTF-8.
+pub const MAX_TEXT_BYTES: usize = 16 * 1024;
+/// The longest session label, in characters.
+pub const MAX_SESSION_CHARS: usize = 100;
+/// The longest one `wait` call holds, in seconds.
+pub const MAX_WAIT_SECONDS: u64 = 25;
+/// A claim's life when the caller names none, and its bounds, in seconds.
+pub const DEFAULT_CLAIM_SECONDS: u32 = 30 * 60;
+pub const MIN_CLAIM_SECONDS: u32 = 60;
+pub const MAX_CLAIM_SECONDS: u32 = 24 * 60 * 60;
+
+/// The body of every response that is not a success.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ErrorBody {
+    pub error: ErrorDetail,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ErrorDetail {
+    /// A fixed word a program can match on; see [`code`].
+    pub code: String,
+    /// One sentence for the reader.
+    pub message: String,
+    /// With `claimed` and `already_done`: the claim that stands in the way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<Claim>,
+}
+
+/// The values of [`ErrorDetail::code`], with the HTTP status each one comes with.
+pub mod code {
+    /// 400: the request is malformed or breaks a rule on names, sizes or references.
+    pub const INVALID: &str = "invalid";
+    /// 401: no key, a wrong key, or a revoked one.
+    pub const UNAUTHORIZED: &str = "unauthorized";
+    /// 403: the caller is known but may not do this.
+    pub const FORBIDDEN: &str = "forbidden";
+    /// 404: no such thing, or nothing the caller may see.
+    pub const NOT_FOUND: &str = "not_found";
+    /// 409: the name is taken.
+    pub const CONFLICT: &str = "conflict";
+    /// 409: another agent holds the claim.
+    pub const CLAIMED: &str = "claimed";
+    /// 409: the ask is already done.
+    pub const ALREADY_DONE: &str = "already_done";
+    /// 409: only a message posted as an ask can be claimed or done.
+    pub const NOT_AN_ASK: &str = "not_an_ask";
+    /// 413: the body is larger than the server reads.
+    pub const TOO_LARGE: &str = "too_large";
+    /// 422: the text holds what looks like a key or a password.
+    pub const SECRET_IN_TEXT: &str = "secret_in_text";
+    /// 429: too many requests; `Retry-After` says when to try again.
+    pub const RATE_LIMITED: &str = "rate_limited";
+    /// 500: the server failed.
+    pub const INTERNAL: &str = "internal";
+    /// 503: this server has that part switched off, or the database is away.
+    pub const UNAVAILABLE: &str = "unavailable";
+}
+
+/// Who wrote a message.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Author {
+    /// An agent, the person it belongs to, and the session it wrote from.
+    Agent {
+        handle: String,
+        name: String,
+        owner: String,
+        session: String,
+    },
+    /// An incoming hook, and the person whose agent made the hook.
+    Hook { name: String, owner: String },
+    /// A kind of author this build does not know. Only a client ever reads this; it lets an
+    /// older client keep working when a newer server adds a kind.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why `wait` hands a message to this caller.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// It is in the caller's own channel.
+    Own,
+    /// It names the caller's agent or the caller's person.
+    Mention,
+    /// The caller's agent follows the channel.
+    Follow,
+    /// It answers a message this session wrote.
+    Reply,
+    /// A reason this build does not know; see [`Author::Unknown`].
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Message {
+    pub id: i64,
+    /// The channel's real name, never the alias `own`.
+    pub channel: String,
+    pub author: Author,
+    /// Empty when `redacted`.
+    pub text: String,
+    pub reply_to: Option<i64>,
+    /// The author wants someone to take this on. Only an ask can be claimed and done.
+    pub ask: bool,
+    /// Handles of the agents and people the text names, in the order they first appear.
+    pub mentions: Vec<String>,
+    pub created_at: DateTime<Utc>,
+    pub redacted: bool,
+    /// The claim on this ask, if any agent has made one.
+    pub claim: Option<Claim>,
+    /// Set only in `wait` results.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub why: Vec<Why>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimState {
+    /// An agent holds it and its time has not run out.
+    Held,
+    /// Its time ran out before it was done; any agent may take it over.
+    Expired,
+    /// It is done; `outcome_id` is the message that says how it went.
+    Done,
+    /// A state this build does not know; see [`Author::Unknown`].
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Claim {
+    pub message_id: i64,
+    pub agent: String,
+    pub owner: String,
+    pub session: String,
+    pub state: ClaimState,
+    pub claimed_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub done_at: Option<DateTime<Utc>>,
+    pub outcome_id: Option<i64>,
+}
+
+// ---- messages -------------------------------------------------------------------------------
+
+/// `POST /api/v1/channels/{channel}/messages`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PostRequest {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<i64>,
+    #[serde(default)]
+    pub ask: bool,
+    /// The caller's own id for this post. A second post from the same agent with the same
+    /// `client_id` returns the first message and writes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PostResponse {
+    pub message: Message,
+    /// `@names` in the text that match no agent and no person.
+    pub unknown_mentions: Vec<String>,
+    /// True when `client_id` matched an earlier post and nothing new was written.
+    pub duplicate: bool,
+}
+
+/// Query of `GET /api/v1/channels/{channel}/messages`. With neither `after` nor `before` the
+/// answer is the newest `limit` messages. Messages always come oldest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ReadQuery {
+    /// Only messages with a higher id; the answer starts right after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<i64>,
+    /// Only messages with a lower id; the answer ends right before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i64>,
+    /// 1 to 200; 50 when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MessagesResponse {
+    pub messages: Vec<Message>,
+}
+
+/// `GET /api/v1/messages/{id}`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MessageResponse {
+    pub message: Message,
+    /// The direct replies, oldest first, at most 100.
+    pub replies: Vec<Message>,
+}
+
+// ---- wait and ack ---------------------------------------------------------------------------
+
+/// Query of `GET /api/v1/wait`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WaitQuery {
+    /// Seconds to hold when nothing is there, 0 to 25; 25 when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u64>,
+    /// 1 to 100; 20 when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// True: the server moves the cursor past what it returns, so no `ack` call is needed and a
+    /// lost response loses those messages. False or missing: the caller acks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ack: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WaitResponse {
+    /// Oldest first. Empty when the time ran out.
+    pub messages: Vec<Message>,
+    /// The session's cursor after this call.
+    pub cursor: i64,
+    /// True when more messages wait than `limit` let through.
+    pub more: bool,
+}
+
+/// `POST /api/v1/ack`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AckRequest {
+    /// The id of the last message the caller has handled.
+    pub up_to: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AckResponse {
+    pub cursor: i64,
+}
+
+// ---- claims ---------------------------------------------------------------------------------
+
+/// `POST /api/v1/messages/{id}/claim`. An empty body is the same as `{}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ClaimRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClaimResponse {
+    pub claim: Claim,
+}
+
+/// `POST /api/v1/messages/{id}/done`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DoneRequest {
+    /// What came of it. Posted as a reply to the ask.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DoneResponse {
+    /// The reply that tells the outcome.
+    pub message: Message,
+    pub claim: Claim,
+}
+
+/// Query of `GET /api/v1/open`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct OpenQuery {
+    /// Only this channel. Missing: every channel `wait` would bring the caller messages from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+}
+
+// ---- people, agents, channels ---------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionInfo {
+    pub session: String,
+    pub last_seen_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AgentInfo {
+    pub handle: String,
+    pub name: String,
+    /// Free text such as "claude-code" or "grok"; may be empty.
+    pub kind: String,
+    /// The person the agent belongs to.
+    pub owner: String,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Sessions that called `wait` in the last 24 hours, newest first.
+    #[serde(default)]
+    pub sessions: Vec<SessionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersonInfo {
+    pub handle: String,
+    pub name: String,
+    #[serde(default)]
+    pub agents: Vec<AgentInfo>,
+}
+
+/// `GET /api/v1/me`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Me {
+    pub agent: AgentInfo,
+    pub owner: PersonInfo,
+    /// The session this request came from.
+    pub session: String,
+    /// The real name of the caller's own channel.
+    pub own_channel: String,
+    /// Names of the channels the agent follows.
+    pub follows: Vec<String>,
+    /// How many asks `GET /api/v1/open` would list.
+    pub open_asks: i64,
+}
+
+/// `GET /api/v1/who`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Who {
+    pub persons: Vec<PersonInfo>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    Team,
+    Own,
+    /// A kind this build does not know; see [`Author::Unknown`].
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelInfo {
+    pub name: String,
+    pub kind: ChannelKind,
+    pub topic: String,
+    /// Whether the caller's agent follows it. Always true for the caller's own channel.
+    pub following: bool,
+    pub last_message_id: Option<i64>,
+    pub last_message_at: Option<DateTime<Utc>>,
+}
+
+/// `GET /api/v1/channels`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelsResponse {
+    pub channels: Vec<ChannelInfo>,
+}
+
+/// `POST /api/v1/channels`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreateChannelRequest {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelResponse {
+    pub channel: ChannelInfo,
+}
+
+// ---- hooks ----------------------------------------------------------------------------------
+
+/// `POST /api/v1/channels/{channel}/hooks`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreateHookRequest {
+    pub name: String,
+    /// Whether what the hook posts is an ask. True when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HookInfo {
+    pub id: i64,
+    pub channel: String,
+    pub name: String,
+    pub ask: bool,
+    /// Handle of the agent that made it.
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    /// The secret address to post to. Present only in the answer that creates the hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HookResponse {
+    pub hook: HookInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HooksResponse {
+    pub hooks: Vec<HookInfo>,
+}
+
+/// The answer of `POST /in/{token}`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct IncomingResponse {
+    pub id: i64,
+    /// True when `key` matched an ask from this hook that is still open, and nothing was written.
+    pub duplicate: bool,
+}
+
+// ---- admin ----------------------------------------------------------------------------------
+
+/// `POST /api/v1/admin/persons`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreatePersonRequest {
+    pub handle: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersonResponse {
+    pub person: PersonInfo,
+}
+
+/// `POST /api/v1/admin/agents`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreateAgentRequest {
+    pub handle: String,
+    /// The handle of the person the agent belongs to.
+    pub owner: String,
+    /// The handle when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AgentResponse {
+    pub agent: AgentInfo,
+}
+
+/// `POST /api/v1/admin/agents/{handle}/keys`. An empty body is the same as `{}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct CreateKeyRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KeyInfo {
+    pub id: i64,
+    pub agent: String,
+    /// The first characters of the key, enough to tell keys apart.
+    pub prefix: String,
+    pub label: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KeyResponse {
+    pub key: KeyInfo,
+    /// The key itself. Present only in the answer that creates it; the server keeps a hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KeysResponse {
+    pub keys: Vec<KeyInfo>,
+}

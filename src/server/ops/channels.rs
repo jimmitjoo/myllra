@@ -1,0 +1,115 @@
+//! Listing, making and following channels.
+
+use chrono::{DateTime, Utc};
+
+use crate::api::{
+    ChannelInfo, ChannelKind, ChannelResponse, ChannelsResponse, CreateChannelRequest,
+};
+
+use super::super::auth::Caller;
+use super::super::error::{ApiError, ApiResult, is_unique_violation};
+use super::super::rules::{self, MAX_TOPIC_CHARS};
+use super::super::state::AppState;
+use super::access;
+
+#[derive(sqlx::FromRow)]
+struct ChannelRow {
+    name: String,
+    kind: String,
+    topic: String,
+    following: bool,
+    last_message_id: Option<i64>,
+    last_message_at: Option<DateTime<Utc>>,
+}
+
+/// `GET /api/v1/channels`: the team channels and the caller's own, by name.
+pub async fn list(state: &AppState, caller: &Caller) -> ApiResult<ChannelsResponse> {
+    let rows: Vec<ChannelRow> = sqlx::query_as(
+        "select c.name, c.kind, c.topic,
+                (c.kind = 'own' or exists (select 1 from follows f
+                                            where f.agent_id = $1 and f.channel_id = c.id))
+                    as following,
+                last.id as last_message_id, last.created_at as last_message_at
+           from channels c
+           left join lateral (select m.id, m.created_at from messages m
+                               where m.channel_id = c.id
+                               order by m.id desc limit 1) last on true
+          where c.kind = 'team' or c.owner_id = $2
+          order by c.name",
+    )
+    .bind(caller.agent_id)
+    .bind(caller.owner_id)
+    .fetch_all(&state.db)
+    .await?;
+    let channels = rows
+        .into_iter()
+        .map(|r| ChannelInfo {
+            kind: access::kind_of(&r.kind),
+            name: r.name,
+            topic: r.topic,
+            following: r.following,
+            last_message_id: r.last_message_id,
+            last_message_at: r.last_message_at,
+        })
+        .collect();
+    Ok(ChannelsResponse { channels })
+}
+
+/// `POST /api/v1/channels`: makes a team channel. A name that is taken: 409 `conflict`.
+pub async fn create(
+    state: &AppState,
+    caller: &Caller,
+    req: CreateChannelRequest,
+) -> ApiResult<ChannelResponse> {
+    rules::team_channel_name(&req.name)?;
+    let topic = req.topic.unwrap_or_default();
+    rules::bounded_text(&topic, MAX_TOPIC_CHARS, "topic", false)?;
+    let inserted = sqlx::query(
+        "insert into channels (name, kind, topic, created_by) values ($1, 'team', $2, $3)",
+    )
+    .bind(&req.name)
+    .bind(&topic)
+    .bind(caller.agent_id)
+    .execute(&state.db)
+    .await;
+    match inserted {
+        Ok(_) => {}
+        Err(err) if is_unique_violation(&err) => {
+            return Err(ApiError::conflict(format!(
+                "A channel named \"{}\" exists; pick another name.",
+                req.name
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    }
+    Ok(ChannelResponse {
+        channel: ChannelInfo {
+            name: req.name,
+            kind: ChannelKind::Team,
+            topic,
+            following: false,
+            last_message_id: None,
+            last_message_at: None,
+        },
+    })
+}
+
+/// `PUT` (`on` true) or `DELETE` (`on` false) `/api/v1/channels/{channel}/follow`. Doing it twice
+/// is fine. The own channel needs no follow, so it is left as it is.
+pub async fn follow(state: &AppState, caller: &Caller, channel: &str, on: bool) -> ApiResult<()> {
+    let ch = access::channel(state, caller, channel).await?;
+    if ch.kind == ChannelKind::Own {
+        return Ok(());
+    }
+    let sql = if on {
+        "insert into follows (agent_id, channel_id) values ($1, $2) on conflict do nothing"
+    } else {
+        "delete from follows where agent_id = $1 and channel_id = $2"
+    };
+    sqlx::query(sql)
+        .bind(caller.agent_id)
+        .bind(ch.id)
+        .execute(&state.db)
+        .await?;
+    Ok(())
+}

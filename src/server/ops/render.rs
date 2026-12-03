@@ -1,0 +1,181 @@
+//! Turns rows into the wire's `Message` and `Claim`. Every query that returns messages starts
+//! with [`MESSAGE_SELECT`], so a message looks the same whichever route returns it.
+
+use chrono::{DateTime, Utc};
+use sqlx::PgExecutor;
+
+use crate::api::{Author, Claim, ClaimState, Message};
+
+use super::super::error::{ApiError, ApiResult};
+use super::super::mentions;
+
+/// Joins in the author, the mentions and the claim as it stands now. Callers add `where` and
+/// `order by`; `m` is the message and `ch` its channel.
+pub const MESSAGE_SELECT: &str = "
+select m.id, ch.name as channel,
+       a.handle as agent_handle, a.name as agent_name, ap.handle as agent_owner, m.session,
+       h.name as hook_name, hp.handle as hook_owner,
+       m.text, m.reply_to, m.ask, m.created_at, (m.redacted_at is not null) as redacted,
+       array(select x.handle from agents x where x.id = any(m.mention_agents)
+             union all
+             select y.handle from persons y where y.id = any(m.mention_persons)) as mention_handles,
+       cl.message_id as claim_message_id, ca.handle as claim_agent, cp.handle as claim_owner,
+       cl.session as claim_session,
+       case when cl.done_at is not null then 'done'
+            when cl.expires_at <= now() then 'expired'
+            else 'held' end as claim_state,
+       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id
+  from messages m
+  join channels ch on ch.id = m.channel_id
+  left join agents a on a.id = m.agent_id
+  left join persons ap on ap.id = a.owner_id
+  left join hooks h on h.id = m.hook_id
+  left join agents ha on ha.id = h.created_by
+  left join persons hp on hp.id = ha.owner_id
+  left join claims cl on cl.message_id = m.id
+  left join agents ca on ca.id = cl.agent_id
+  left join persons cp on cp.id = ca.owner_id
+";
+
+const CLAIM_SELECT: &str = "
+select cl.message_id, ca.handle as agent, cp.handle as owner, cl.session,
+       case when cl.done_at is not null then 'done'
+            when cl.expires_at <= now() then 'expired'
+            else 'held' end as state,
+       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id
+  from claims cl
+  join agents ca on ca.id = cl.agent_id
+  join persons cp on cp.id = ca.owner_id
+ where cl.message_id = $1
+";
+
+/// A row of [`MESSAGE_SELECT`]. Holds a message's text, so it has no `Debug`.
+#[derive(sqlx::FromRow)]
+pub struct MessageRow {
+    id: i64,
+    channel: String,
+    agent_handle: Option<String>,
+    agent_name: Option<String>,
+    agent_owner: Option<String>,
+    session: String,
+    hook_name: Option<String>,
+    hook_owner: Option<String>,
+    text: String,
+    reply_to: Option<i64>,
+    ask: bool,
+    created_at: DateTime<Utc>,
+    redacted: bool,
+    mention_handles: Vec<String>,
+    claim_message_id: Option<i64>,
+    claim_agent: Option<String>,
+    claim_owner: Option<String>,
+    claim_session: Option<String>,
+    claim_state: String,
+    claimed_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+    done_at: Option<DateTime<Utc>>,
+    outcome_id: Option<i64>,
+}
+
+impl MessageRow {
+    pub fn into_message(self) -> Message {
+        let author = match self.agent_handle {
+            Some(handle) => Author::Agent {
+                handle,
+                name: self.agent_name.unwrap_or_default(),
+                owner: self.agent_owner.unwrap_or_default(),
+                session: self.session,
+            },
+            None => Author::Hook {
+                name: self.hook_name.unwrap_or_default(),
+                owner: self.hook_owner.unwrap_or_default(),
+            },
+        };
+        let claim = match (self.claim_message_id, self.claimed_at, self.expires_at) {
+            (Some(message_id), Some(claimed_at), Some(expires_at)) => Some(Claim {
+                message_id,
+                agent: self.claim_agent.unwrap_or_default(),
+                owner: self.claim_owner.unwrap_or_default(),
+                session: self.claim_session.unwrap_or_default(),
+                state: claim_state(&self.claim_state),
+                claimed_at,
+                expires_at,
+                done_at: self.done_at,
+                outcome_id: self.outcome_id,
+            }),
+            _ => None,
+        };
+        // The database keeps mentions as two id lists; the text gives their order.
+        let mentions = mentions::in_text_order(&self.text, &self.mention_handles);
+        Message {
+            id: self.id,
+            channel: self.channel,
+            author,
+            text: self.text,
+            reply_to: self.reply_to,
+            ask: self.ask,
+            mentions,
+            created_at: self.created_at,
+            redacted: self.redacted,
+            claim,
+            why: Vec::new(),
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ClaimRow {
+    message_id: i64,
+    agent: String,
+    owner: String,
+    session: String,
+    state: String,
+    claimed_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    done_at: Option<DateTime<Utc>>,
+    outcome_id: Option<i64>,
+}
+
+fn claim_state(state: &str) -> ClaimState {
+    match state {
+        "done" => ClaimState::Done,
+        "expired" => ClaimState::Expired,
+        _ => ClaimState::Held,
+    }
+}
+
+/// The messages with these ids, oldest first. Ids that do not exist are left out.
+pub async fn messages_by_ids(db: impl PgExecutor<'_>, ids: &[i64]) -> ApiResult<Vec<Message>> {
+    let sql = format!("{MESSAGE_SELECT} where m.id = any($1) order by m.id");
+    let rows: Vec<MessageRow> = sqlx::query_as(&sql).bind(ids).fetch_all(db).await?;
+    Ok(rows.into_iter().map(MessageRow::into_message).collect())
+}
+
+/// One message that must exist, such as one this request just wrote.
+pub async fn message_by_id(db: impl PgExecutor<'_>, id: i64) -> ApiResult<Message> {
+    let sql = format!("{MESSAGE_SELECT} where m.id = $1");
+    let row: Option<MessageRow> = sqlx::query_as(&sql).bind(id).fetch_optional(db).await?;
+    row.map(MessageRow::into_message).ok_or_else(|| {
+        tracing::error!(id, "a message the server just used is gone");
+        ApiError::internal()
+    })
+}
+
+/// The claim on a message as it stands now, if there is one.
+pub async fn claim_of(db: impl PgExecutor<'_>, message_id: i64) -> ApiResult<Option<Claim>> {
+    let row: Option<ClaimRow> = sqlx::query_as(CLAIM_SELECT)
+        .bind(message_id)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map(|r| Claim {
+        message_id: r.message_id,
+        agent: r.agent,
+        owner: r.owner,
+        session: r.session,
+        state: claim_state(&r.state),
+        claimed_at: r.claimed_at,
+        expires_at: r.expires_at,
+        done_at: r.done_at,
+        outcome_id: r.outcome_id,
+    }))
+}

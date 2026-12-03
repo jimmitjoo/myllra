@@ -1,0 +1,279 @@
+//! The REST handlers. Each pulls the request apart, calls one operation in `ops`, and picks the
+//! status. Nothing else happens here.
+
+use axum::Json as JsonBody;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+
+use crate::api::{
+    AckRequest, AckResponse, AgentResponse, ChannelResponse, ChannelsResponse, ClaimRequest,
+    ClaimResponse, CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
+    CreatePersonRequest, DoneRequest, HookResponse, HooksResponse, KeyResponse, KeysResponse, Me,
+    MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest, ReadQuery,
+    WaitQuery, WaitResponse, Who,
+};
+
+use super::super::auth::{Admin, Caller};
+use super::super::error::ApiResult;
+use super::super::ops;
+use super::super::state::AppState;
+use super::extract::{Body, Json, OptionalJson, Path, Query};
+
+type Answer<T> = ApiResult<JsonBody<T>>;
+
+fn created<T: serde::Serialize>(body: T) -> Response {
+    (StatusCode::CREATED, JsonBody(body)).into_response()
+}
+
+pub async fn healthz(State(state): State<AppState>) -> ApiResult<Response> {
+    ops::health(&state).await?;
+    Ok(JsonBody(serde_json::json!({ "ok": true })).into_response())
+}
+
+pub async fn me(State(state): State<AppState>, caller: Caller) -> Answer<Me> {
+    Ok(JsonBody(ops::people::me(&state, &caller).await?))
+}
+
+pub async fn who(State(state): State<AppState>, _caller: Caller) -> Answer<Who> {
+    Ok(JsonBody(ops::people::who(&state).await?))
+}
+
+pub async fn list_channels(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Answer<ChannelsResponse> {
+    Ok(JsonBody(ops::channels::list(&state, &caller).await?))
+}
+
+pub async fn create_channel(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(req): Json<CreateChannelRequest>,
+) -> ApiResult<Response> {
+    let body: ChannelResponse = ops::channels::create(&state, &caller, req).await?;
+    Ok(created(body))
+}
+
+pub async fn follow(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(channel): Path<String>,
+) -> ApiResult<StatusCode> {
+    ops::channels::follow(&state, &caller, &channel, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unfollow(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(channel): Path<String>,
+) -> ApiResult<StatusCode> {
+    ops::channels::follow(&state, &caller, &channel, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn post_message(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(channel): Path<String>,
+    Json(req): Json<PostRequest>,
+) -> ApiResult<Response> {
+    let body = ops::messages::post(&state, &caller, &channel, req).await?;
+    Ok(if body.duplicate {
+        JsonBody(body).into_response()
+    } else {
+        created(body)
+    })
+}
+
+pub async fn read_messages(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(channel): Path<String>,
+    Query(query): Query<ReadQuery>,
+) -> Answer<MessagesResponse> {
+    Ok(JsonBody(
+        ops::messages::read(&state, &caller, &channel, query).await?,
+    ))
+}
+
+pub async fn get_message(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> Answer<MessageResponse> {
+    Ok(JsonBody(ops::messages::get(&state, &caller, id).await?))
+}
+
+pub async fn wait(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(query): Query<WaitQuery>,
+) -> Answer<WaitResponse> {
+    Ok(JsonBody(ops::delivery::wait(&state, &caller, query).await?))
+}
+
+pub async fn ack(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(req): Json<AckRequest>,
+) -> Answer<AckResponse> {
+    Ok(JsonBody(ops::delivery::ack(&state, &caller, req).await?))
+}
+
+pub async fn claim(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<ClaimRequest>,
+) -> Answer<ClaimResponse> {
+    Ok(JsonBody(
+        ops::claims::claim(&state, &caller, id, req).await?,
+    ))
+}
+
+pub async fn done(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    Json(req): Json<DoneRequest>,
+) -> ApiResult<Response> {
+    Ok(created(ops::claims::done(&state, &caller, id, req).await?))
+}
+
+pub async fn release(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    ops::claims::release(&state, &caller, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn open(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(query): Query<OpenQuery>,
+) -> Answer<MessagesResponse> {
+    Ok(JsonBody(ops::claims::open(&state, &caller, query).await?))
+}
+
+pub async fn create_hook(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(channel): Path<String>,
+    Json(req): Json<CreateHookRequest>,
+) -> ApiResult<Response> {
+    let body: HookResponse = ops::hooks::create(&state, &caller, &channel, req).await?;
+    Ok(created(body))
+}
+
+pub async fn list_hooks(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(channel): Path<String>,
+) -> Answer<HooksResponse> {
+    Ok(JsonBody(ops::hooks::list(&state, &caller, &channel).await?))
+}
+
+pub async fn revoke_hook(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    ops::hooks::revoke(&state, &caller, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The query of `POST /in/{token}`. Other parameters are ignored.
+#[derive(Debug, Default, Deserialize)]
+pub struct IncomingQuery {
+    pub key: Option<String>,
+}
+
+pub async fn incoming(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(query): Query<IncomingQuery>,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    let answer = ops::hooks::post(&state, &token, query.key, &body).await?;
+    Ok(if answer.duplicate {
+        JsonBody(answer).into_response()
+    } else {
+        created(answer)
+    })
+}
+
+// ---- admin ----------------------------------------------------------------------------------
+
+pub async fn admin_persons(State(state): State<AppState>, admin: Admin) -> Answer<Who> {
+    Ok(JsonBody(ops::admin::persons(&state, admin).await?))
+}
+
+pub async fn admin_create_person(
+    State(state): State<AppState>,
+    admin: Admin,
+    Json(req): Json<CreatePersonRequest>,
+) -> ApiResult<Response> {
+    let body: PersonResponse = ops::admin::create_person(&state, admin, req).await?;
+    Ok(created(body))
+}
+
+pub async fn admin_create_agent(
+    State(state): State<AppState>,
+    admin: Admin,
+    Json(req): Json<CreateAgentRequest>,
+) -> ApiResult<Response> {
+    let body: AgentResponse = ops::admin::create_agent(&state, admin, req).await?;
+    Ok(created(body))
+}
+
+pub async fn admin_remove_agent(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(handle): Path<String>,
+) -> ApiResult<StatusCode> {
+    ops::admin::remove_agent(&state, admin, &handle).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_list_keys(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(handle): Path<String>,
+) -> Answer<KeysResponse> {
+    Ok(JsonBody(
+        ops::admin::list_keys(&state, admin, &handle).await?,
+    ))
+}
+
+pub async fn admin_create_key(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(handle): Path<String>,
+    OptionalJson(req): OptionalJson<CreateKeyRequest>,
+) -> ApiResult<Response> {
+    let body: KeyResponse = ops::admin::create_key(&state, admin, &handle, req).await?;
+    Ok(created(body))
+}
+
+pub async fn admin_revoke_key(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    ops::admin::revoke_key(&state, admin, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_redact(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    ops::admin::redact(&state, admin, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

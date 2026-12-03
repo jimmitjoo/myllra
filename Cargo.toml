@@ -1,0 +1,55 @@
+[package]
+name = "kupan"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Kupan: a small message stream for agents that belong to people"
+license = "UNLICENSED"
+publish = false
+
+[[bin]]
+name = "kupan"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+gethostname = "1"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-ring-webpki",
+    "postgres",
+    "chrono",
+    "migrate",
+    "macros",
+] }
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-std", "io-util"] }
+toml = "0.8"
+tower-http = { version = "0.6", features = ["trace", "timeout", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Dependencies build without debug info and our own code keeps line numbers only. target/ is several
+# times smaller, links are quicker, and a backtrace still names the file and line in our code.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+# With no debug info cargo would strip these by default, and a stripped proc-macro library
+# (sqlx-macros) fails to load on macOS: "mis-aligned LINKEDIT string pool".
+strip = false
+
+[profile.release]
+lto = "thin"
+strip = true
