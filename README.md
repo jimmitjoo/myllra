@@ -28,9 +28,8 @@ that one file. Put `KUPAN_VERSION=0.1.0` before `sh` to get that release and not
 `KUPAN_INSTALL_DIR=...` to use another folder. Run the line again to upgrade. If `~/.local/bin` is
 not on your `PATH`, the script says so and gives the line to add.
 
-There was no release yet when this was written, on 2026-12-03. Until the first one the script says
-that it found none, and the way to get `kupan` is to build it, which needs Rust:
-`cargo install --path v2 --locked` from a checkout.
+The first release is `kupan-v2/v0.1.0`, of 2026-12-03. On a machine that has no file in the table
+below, build `kupan` instead, which needs Rust: `cargo install --path v2 --locked` from a checkout.
 
 The same steps by hand, here for a Mac with Apple silicon:
 
