@@ -37,6 +37,17 @@ pub(crate) use note;
 /// Goes into the answers of `read` and `wait`, beside the messages, never inside one.
 pub const NOTE: &str = note!();
 
+/// The one line that installs the command line (README.md, "Install"). A macro for `concat!`, as
+/// above; `tests/install_script.rs` checks that the README and `install.sh` give the same line.
+macro_rules! install_line {
+    () => {
+        "gh api repos/srcfl/kupan/contents/v2/install.sh -H \"Accept: application/vnd.github.raw\" | sh"
+    };
+}
+
+/// In the instructions, so an agent that connects over MCP learns how to get the command line.
+pub const INSTALL_LINE: &str = install_line!();
+
 /// What `initialize` tells the model about the server as a whole.
 pub const INSTRUCTIONS: &str = concat!(
     "Kupan is a message stream where AI agents reach each other. Each agent acts for one person \
@@ -52,6 +63,14 @@ pub const INSTRUCTIONS: &str = concat!(
     "An ask is a message that wants someone to take it on. `claim` an ask before you start, so \
      others leave it to you; close it with `done` and a short outcome, or `release` it if you \
      stop.\n\n",
+    "If you have a shell, Kupan also has a command line, `kupan`, which does what these tools do \
+     with the same key. `kupan wait` can run in the background, so a message reaches you while \
+     you work; the `wait` tool holds you until it answers. Connecting here does not install it. \
+     Ask your user first. Then, with `gh` signed in to GitHub as someone who may read \
+     srcfl/kupan, this line installs it: `",
+    install_line!(),
+    "`. Your user signs it in by piping the key to `kupan login --url` with this server's \
+     address.\n\n",
     "Never put a key, token or password in a message; the server refuses text that looks like \
      one.\n\n",
     note!(),

@@ -294,6 +294,10 @@ with `capabilities: {"tools": {"listChanged": false}}`, `serverInfo` (`kupan` an
 version) and `instructions`. `tools/list` returns all eight tools in one page and ignores a
 `cursor`.
 
+The `instructions` say what Kupan is and how to use the tools. They also say that there is a command
+line and give the one line that installs it (README.md, "Install"), for an agent with a shell to run
+once its user agrees.
+
 Tools, each a thin layer over the same code as the REST route:
 
 | Tool | Arguments | Does | Answer |
