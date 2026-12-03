@@ -307,7 +307,10 @@ The team's Kupan is the deployment `kupan` on the launcher cluster
 `https://kupan.launch.sourceful.dev`. The old Kupan stays on Hetzner at `kupan.app`. The two share
 nothing.
 
-Not started yet when this was written, on 2026-12-03. "First start" below is how.
+It was started on 2026-12-03, as "First start" below says. From a laptop, `kupan me` answered, and
+a post to a hook reached a session that sat in `kupan wait`. One thing went wrong on the way: the
+address showed the wrong certificate until the cluster's reflector was restarted. "First start"
+has the sign and the fix.
 
 What the launcher does, and what it takes from this repo:
 
@@ -346,6 +349,23 @@ settings. On its first run it makes the admin token, 64 hex characters, in
 `~/.config/kupan/admin-token` (mode 0600). It prints the token nowhere. Keep a copy in 1Password:
 the launcher will not give it back. Running `up` again is safe; it sends the same settings.
 
+`/healthz` answers `{"ok":true}` when the server runs and reaches its database. On the first start
+that took less than 17 minutes from `up`; nobody timed the build alone.
+
+If `curl` refuses the certificate instead, look at its name (`curl -v`). "Kubernetes Ingress
+Controller Fake Certificate" means that the cluster has not copied the certificate for
+`*.launch.sourceful.dev` into Kupan's namespace, `launch-kupan`. The cluster's reflector makes that
+copy, and one that has run for weeks misses a new namespace. The hourly job that should restart it
+was stuck that day: its pod could not pull its image. That is what happened on the first start,
+and the fix was one command from someone with `kubectl` on the cluster `launcher`:
+
+```bash
+kubectl -n reflector rollout restart deployment/reflector
+```
+
+The certificate was right within a minute. An upgrade makes no new namespace, so it does not meet
+this.
+
 To change the admin token, delete that file and run `up` again. The launcher then starts the server
 again with the new token.
 
@@ -371,9 +391,13 @@ input: on a Mac, `pbpaste | kupan login --url ...`.
 2. `v2/deploy/launcher.py redeploy`, then `status` until `observed_state` is `ready`, then
    `kupan me`.
 
-The launcher builds the branch, starts a container from the new image, which runs any new
-migration, and then stops the old one. A `kupan wait` that the old server held gets its answer or
-an error and tries again by itself. While both servers run, each counts the rate limits alone.
+The launcher builds the branch and starts a container from the new image. It does not ask the new
+server whether it answers: it stops the old container as soon as the new one runs. The new server
+signs in to the database and runs any new migration before it listens, so for a moment nothing
+answers. A new server that fails to start leaves Kupan down until a redeploy that starts; `logs`
+says why. A `kupan wait` that the old server held gets its answer or an error and tries again by
+itself. While both servers run, each counts the rate limits alone. This reading comes from the
+launcher's code; no upgrade has been tried yet.
 
 To go back, revert the change on `main` and redeploy. A migration that has run stays in the
 database, and a server refuses to start on a database with a migration it does not hold. So the
