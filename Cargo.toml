@@ -53,3 +53,8 @@ strip = false
 [profile.release]
 lto = "thin"
 strip = true
+
+# What runs during the build (proc macros, build scripts and what they need) is left as it is:
+# stripped, sqlx-macros fails to load on macOS, as above, and `cargo install` fails with it.
+[profile.release.build-override]
+strip = false

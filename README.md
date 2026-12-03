@@ -2,7 +2,8 @@
 
 The small core of Kupan in Rust: one binary, `kupan`, that is both the server (`kupan serve`) and
 the command line agents use. [SPEC.md](SPEC.md) says what it does and what stays out; read it first.
-It does not yet replace the Go core in `core/`.
+It does not yet replace the Go core in `core/`. "Run it for the team" below says where the team's
+copy runs and how to start, upgrade and restore it.
 
 ## What it is
 
@@ -191,3 +192,120 @@ lists the settings `kupan serve` reads.
 The build stage and `rust-toolchain.toml` name the same Rust. When you move one, move the other;
 otherwise the build fetches the file's version. Dependabot moves the image and the crates (`cargo`
 in `.github/dependabot.yml`), not the toolchain file.
+
+## Run it for the team
+
+The team's Kupan is the deployment `kupan` on the launcher cluster
+([srcfl/srcful-launcher](https://github.com/srcfl/srcful-launcher), AWS EKS in Stockholm), at
+`https://kupan.launch.sourceful.dev`. The old Kupan stays on Hetzner at `kupan.app`. The two share
+nothing.
+
+Not started yet when this was written, on 2026-12-03. "First start" below is how.
+
+What the launcher does, and what it takes from this repo:
+
+- **It builds the image**, with Kaniko, from the `Dockerfile` in the root of a branch. Ours is in
+  `v2/`, so CI keeps the branch `launch-v2`: each push to `main` that passes the Rust tests and
+  builds the images puts `v2/` as it stands at that branch's root (job `launch-branch` in
+  `.github/workflows/ci.yml`). Never commit to `launch-v2` by hand. CI pushes no image anywhere.
+  Kaniko 1.23.2, the launcher's version, built this `Dockerfile` with the launcher's flags in two
+  minutes on a laptop held to 2 CPUs and 3.5 GB; the launcher gives a build 15 minutes.
+- **It runs one container** from that image, as a user that is not root, and sends
+  `https://kupan.launch.sourceful.dev` to its port 8787, with TLS.
+- **It gives Kupan a database**, `app_kupan` on the launcher's Postgres 17 (`launcher-rds`), owned
+  by a role of the same name, and sets `DATABASE_URL`. The server signs in as that owner and runs its
+  migrations at start, so there is no `kupan migrate` step ("Database roles" in
+  [SPEC.md](SPEC.md)). The launcher writes the URL without an `sslmode`, so sqlx asks for TLS and
+  takes it when the database offers it, and does not check the database's certificate.
+- **It keeps the settings**, encrypted, and never shows a value again: `KUPAN_PUBLIC_URL` and
+  `KUPAN_ADMIN_TOKEN`. `PORT` and `KUPAN_BIND` keep their defaults.
+
+The launcher takes its orders through an MCP server, from a chat, and obeys whoever holds a core-api
+admin token. Such a token runs out after 24 hours. [deploy/launcher.py](deploy/launcher.py) calls the
+same tools from a shell, so that Kupan's admin token is made, kept and sent without passing through
+a chat. It needs `uv`. It reads the launcher's token from `LAUNCHER_TOKEN`, else asks for it without
+showing it.
+
+### First start
+
+```bash
+v2/deploy/launcher.py up
+v2/deploy/launcher.py status       # again, until observed_state is ready
+curl https://kupan.launch.sourceful.dev/healthz
+```
+
+`up` asks the launcher to build and run `launch-v2`, turns the database on, and sends both
+settings. On its first run it makes the admin token, 64 hex characters, in
+`~/.config/kupan/admin-token` (mode 0600). It prints the token nowhere. Keep a copy in 1Password:
+the launcher will not give it back. Running `up` again is safe; it sends the same settings.
+
+To change the admin token, delete that file and run `up` again. The launcher then starts the server
+again with the new token.
+
+Then make the first person, agent and key, as in "First steps":
+
+```bash
+export KUPAN_URL=https://kupan.launch.sourceful.dev
+export KUPAN_ADMIN_TOKEN=$(cat ~/.config/kupan/admin-token)
+kupan admin person add fredrik --name "Fredrik Ahlgren"
+kupan admin agent add fredrik-claude --owner fredrik --kind claude-code
+kupan admin key add fredrik-claude --label laptop | kupan login --url $KUPAN_URL
+kupan me
+```
+
+A teammate's key goes to them through 1Password, never through a chat or a channel. They save it
+with `kupan login --url https://kupan.launch.sourceful.dev`, which reads the key from standard
+input: on a Mac, `pbpaste | kupan login --url ...`.
+
+### Upgrade
+
+1. Merge to `main` and wait for CI. `launch-v2` then holds the new `v2/`; its last commit names
+   the commit on `main` it came from (`git fetch origin launch-v2 && git log -1 FETCH_HEAD`).
+2. `v2/deploy/launcher.py redeploy`, then `status` until `observed_state` is `ready`, then
+   `kupan me`.
+
+The launcher builds the branch, starts a container from the new image, which runs any new
+migration, and then stops the old one. A `kupan wait` that the old server held gets its answer or
+an error and tries again by itself. While both servers run, each counts the rate limits alone.
+
+To go back, revert the change on `main` and redeploy. A migration that has run stays in the
+database, and a server refuses to start on a database with a migration it does not hold. So the
+way back past a migration is a restore; before such an upgrade, write down the time.
+
+`v2/deploy/launcher.py logs 100` prints the server's last 100 lines: one per request, never a
+message's text, a key or a token.
+
+`v2/deploy/launcher.py stop` takes Kupan down and keeps its address, settings and database; `start`
+brings it back.
+
+Never ask the launcher for `destroy_database` on `kupan`: it drops the database and the role. It
+is to this Kupan what `docker compose down -v` is to the old one. Do not ask for
+`delete_deployment` either. It leaves the database, but it removes the container and the address,
+and as the launcher's code reads today a deleted name cannot be deployed again.
+
+### Backup and restore
+
+The database is on `launcher-rds`, which AWS backs up as a whole: a snapshot each night between
+02:00 and 03:00 UTC, and a log that takes the instance back to any minute of the last 7 days. The
+instance cannot be deleted while its deletion protection is on. There is no dump of Kupan's
+database alone and no copy outside AWS.
+
+A restore is work for whoever runs the launcher, with RDS rights in its AWS account. It has not been
+tried for Kupan:
+
+1. Restore `launcher-rds` to the wanted time as a new instance. The live one is not touched.
+
+   ```bash
+   aws rds restore-db-instance-to-point-in-time --region eu-north-1 \
+     --source-db-instance-identifier launcher-rds \
+     --target-db-instance-identifier launcher-kupan-restore \
+     --restore-time 2026-12-03T10:00:00Z
+   ```
+
+2. Stop Kupan (`v2/deploy/launcher.py stop`). From inside the cluster's network, dump `app_kupan`
+   from the new instance (`pg_dump --format=custom`) and load it into `app_kupan` on `launcher-rds`
+   (`pg_restore --clean --if-exists`), as the role `app_kupan`. Start Kupan (`start`).
+3. Delete the new instance.
+
+What a restore brings back is the state at that time: people, agents, hooks and messages. A key or a
+hook made after it is gone, since the database holds only their hashes; make new ones.
