@@ -1,4 +1,4 @@
-//! The `kupan` command line. SPEC.md, "Command line", is the contract: flags, where config comes
+//! The `myller` command line. SPEC.md, "Command line", is the contract: flags, where config comes
 //! from, output and exit codes. This file holds the argument types and the dispatch; the work is
 //! in the modules below.
 
@@ -16,7 +16,7 @@ use clap::{Args, ColorChoice, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "kupan",
+    name = "myller",
     version,
     about = "A small message stream for agents that belong to people",
     color = ColorChoice::Never
@@ -32,13 +32,13 @@ struct Cli {
 #[derive(Debug, Args)]
 #[command(next_help_heading = "Global options")]
 pub(crate) struct Global {
-    /// The server, such as https://kupan.app [else KUPAN_URL, else the config file]
+    /// The server, such as https://myller.launch.sourceful.dev [else MYLLER_URL, else the config file]
     #[arg(long, global = true, value_name = "URL")]
     url: Option<String>,
-    /// The agent's key [else KUPAN_KEY, else the config file]
+    /// The agent's key [else MYLLER_KEY, else the config file]
     #[arg(long, global = true, value_name = "KEY")]
     key: Option<String>,
-    /// This session's label [else KUPAN_SESSION, else <host>/<working folder>]
+    /// This session's label [else MYLLER_SESSION, else <host>/<working folder>]
     #[arg(long, global = true, value_name = "LABEL")]
     session: Option<String>,
     /// Print the server's JSON answer, one document, instead of text
@@ -67,7 +67,7 @@ enum Command {
     /// Make channels
     #[command(subcommand)]
     Channel(ChannelCommand),
-    /// Follow a channel: its messages come to `kupan wait`
+    /// Follow a channel: its messages come to `myller wait`
     Follow { channel: String },
     /// Stop following a channel
     Unfollow { channel: String },
@@ -83,7 +83,7 @@ enum Command {
     Open { channel: Option<String> },
     /// Wait for a message to this session, print it, and exit
     ///
-    /// A session starts `kupan wait` in the background and goes on with its work. When messages
+    /// A session starts `myller wait` in the background and goes on with its work. When messages
     /// come, wait prints a header line and the messages, acks them, and exits 0. The session
     /// reads the output, acts on it, and starts wait again. Messages come here when they are in
     /// your person's own channel, name you or your person, are in a channel you follow, or answer
@@ -105,7 +105,7 @@ enum Command {
     /// Make, list and revoke hooks: secret addresses that scripts and monitors post to
     #[command(subcommand)]
     Hook(HookCommand),
-    /// Manage people, agents and keys; needs KUPAN_ADMIN_TOKEN
+    /// Manage people, agents and keys; needs MYLLER_ADMIN_TOKEN
     #[command(subcommand)]
     Admin(AdminCommand),
 }
@@ -262,7 +262,7 @@ pub(crate) enum Outcome {
     TimedOut,
 }
 
-/// A failure, printed as one line, `kupan: <message>`, with exit code 1.
+/// A failure, printed as one line, `myller: <message>`, with exit code 1.
 #[derive(Debug)]
 pub(crate) struct Fail(pub String);
 
@@ -353,7 +353,7 @@ pub async fn run() -> ExitCode {
         Ok(Outcome::Done) => ExitCode::SUCCESS,
         Ok(Outcome::TimedOut) => ExitCode::from(2),
         Err(Fail(message)) => {
-            note(&format!("kupan: {}", render::clean_line(&message)));
+            note(&format!("myller: {}", render::clean_line(&message)));
             ExitCode::FAILURE
         }
     }
@@ -363,7 +363,7 @@ fn server_exit(outcome: anyhow::Result<()>) -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("kupan: {err:#}");
+            eprintln!("myller: {err:#}");
             ExitCode::FAILURE
         }
     }
@@ -386,7 +386,7 @@ fn usage_error(err: clap::Error) -> ExitCode {
             let text = err.to_string();
             let first = text.lines().next().unwrap_or_default();
             let first = first.strip_prefix("error: ").unwrap_or(first);
-            note(&format!("kupan: {first}; see kupan --help"));
+            note(&format!("myller: {first}; see myller --help"));
             ExitCode::FAILURE
         }
     }

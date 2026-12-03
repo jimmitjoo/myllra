@@ -145,7 +145,7 @@ mod tests {
             got["capabilities"],
             json!({ "tools": { "listChanged": false } })
         );
-        assert_eq!(got["serverInfo"]["name"], json!("kupan"));
+        assert_eq!(got["serverInfo"]["name"], json!("myller"));
         assert_eq!(
             got["serverInfo"]["version"],
             json!(env!("CARGO_PKG_VERSION"))

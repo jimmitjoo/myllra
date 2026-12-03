@@ -63,7 +63,7 @@ impl Machine {
     fn new(os: &str, arch: &str, tags: &[&str]) -> Machine {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let root = std::env::temp_dir().join(format!(
-            "kupan-install-{}-{}",
+            "myller-install-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -84,7 +84,7 @@ impl Machine {
         );
         fs::write(machine.root.join("releases/tags"), tags.join("\n") + "\n").unwrap();
         for tag in tags {
-            if let Some(version) = tag.strip_prefix("kupan-v2/v") {
+            if let Some(version) = tag.strip_prefix("v") {
                 machine.release(version);
             }
         }
@@ -99,18 +99,15 @@ impl Machine {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// The release `kupan-v2/v<version>`: four files that each print their version and target, and
+    /// The release `v<version>`: four files that each print their version and target, and
     /// `SHA256SUMS` as `sha256sum` writes it.
     fn release(&self, version: &str) {
-        let dir = self
-            .root
-            .join("releases/kupan-v2")
-            .join(format!("v{version}"));
+        let dir = self.root.join("releases").join(format!("v{version}"));
         fs::create_dir_all(&dir).unwrap();
         let mut sums = String::new();
         for target in TARGETS {
-            let name = format!("kupan-{version}-{target}");
-            let text = format!("#!/bin/sh\necho \"kupan {version}\"\n# {target}\n");
+            let name = format!("myller-{version}-{target}");
+            let text = format!("#!/bin/sh\necho \"myller {version}\"\n# {target}\n");
             fs::write(dir.join(&name), &text).unwrap();
             let sum: String = Sha256::digest(text.as_bytes())
                 .iter()
@@ -126,7 +123,7 @@ impl Machine {
     }
 
     fn installed(&self) -> PathBuf {
-        self.home().join(".local/bin/kupan")
+        self.home().join(".local/bin/myller")
     }
 
     fn calls(&self) -> String {
@@ -198,7 +195,7 @@ fn each_machine_gets_the_file_built_for_it() {
         ("Linux", "x86_64", "x86_64-unknown-linux-musl"),
         ("Linux", "aarch64", "aarch64-unknown-linux-musl"),
     ] {
-        let machine = Machine::new(os, arch, &["kupan-v2/v0.3.0"]);
+        let machine = Machine::new(os, arch, &["v0.3.0"]);
         machine.install(&[]).ok();
         let text = fs::read_to_string(machine.installed()).unwrap();
         assert!(
@@ -214,40 +211,31 @@ fn each_machine_gets_the_file_built_for_it() {
 }
 
 #[test]
-fn the_newest_release_of_this_client_is_installed_not_the_go_clients() {
-    let machine = Machine::new(
-        "Linux",
-        "x86_64",
-        &[
-            "kupan/v0.9.0",
-            "kupan-v2/v0.3.0",
-            "kupan-v2/v0.2.0",
-            "kupan/v0.2.0",
-        ],
-    );
+fn the_newest_release_is_installed() {
+    let machine = Machine::new("Linux", "x86_64", &["v0.3.0", "v0.2.0"]);
     let run = machine.install(&[]).ok();
     assert!(
-        run.stdout().starts_with("Installed kupan 0.3.0 at ")
-            && run.stdout().contains("from the release kupan-v2/v0.3.0."),
+        run.stdout().starts_with("Installed myller 0.3.0 at ")
+            && run.stdout().contains("from the release v0.3.0."),
         "{}",
         run.stdout()
     );
     assert!(
         machine
             .calls()
-            .contains("release download kupan-v2/v0.3.0 --repo srcfl/kupan "),
+            .contains("release download v0.3.0 --repo srcfl/myller "),
         "{}",
         machine.calls()
     );
 }
 
 #[test]
-fn kupan_version_picks_a_release_with_or_without_the_v() {
+fn myller_version_picks_a_release_with_or_without_the_v() {
     for version in ["0.2.0", "v0.2.0"] {
-        let machine = Machine::new("Darwin", "arm64", &["kupan-v2/v0.3.0", "kupan-v2/v0.2.0"]);
-        let run = machine.install(&[("KUPAN_VERSION", version)]).ok();
+        let machine = Machine::new("Darwin", "arm64", &["v0.3.0", "v0.2.0"]);
+        let run = machine.install(&[("MYLLER_VERSION", version)]).ok();
         assert!(
-            run.stdout().starts_with("Installed kupan 0.2.0 at "),
+            run.stdout().starts_with("Installed myller 0.2.0 at "),
             "{}",
             run.stdout()
         );
@@ -260,27 +248,27 @@ fn kupan_version_picks_a_release_with_or_without_the_v() {
 }
 
 #[test]
-fn kupan_install_dir_picks_the_folder() {
-    let machine = Machine::new("Darwin", "arm64", &["kupan-v2/v0.3.0"]);
+fn myller_install_dir_picks_the_folder() {
+    let machine = Machine::new("Darwin", "arm64", &["v0.3.0"]);
     let dir = machine.root.join("elsewhere/bin");
     machine
-        .install(&[("KUPAN_INSTALL_DIR", dir.to_str().unwrap())])
+        .install(&[("MYLLER_INSTALL_DIR", dir.to_str().unwrap())])
         .ok();
-    assert!(dir.join("kupan").is_file());
+    assert!(dir.join("myller").is_file());
     assert!(!machine.installed().exists());
 }
 
 #[test]
 fn a_file_with_the_wrong_sum_is_not_installed() {
-    let machine = Machine::new("Linux", "aarch64", &["kupan-v2/v0.3.0"]);
+    let machine = Machine::new("Linux", "aarch64", &["v0.3.0"]);
     let file = machine
         .root
-        .join("releases/kupan-v2/v0.3.0/kupan-0.3.0-aarch64-unknown-linux-musl");
+        .join("releases/v0.3.0/myller-0.3.0-aarch64-unknown-linux-musl");
     fs::write(&file, "#!/bin/sh\necho tampered\n").unwrap();
     let run = machine.install(&[]);
     assert_eq!(
         run.failure(),
-        "kupan-0.3.0-aarch64-unknown-linux-musl does not have the SHA-256 sum that SHA256SUMS \
+        "myller-0.3.0-aarch64-unknown-linux-musl does not have the SHA-256 sum that SHA256SUMS \
          gives it; nothing was installed"
     );
     assert!(!machine.installed().exists());
@@ -288,38 +276,38 @@ fn a_file_with_the_wrong_sum_is_not_installed() {
 
 #[test]
 fn a_file_that_the_sums_do_not_list_is_not_installed() {
-    let machine = Machine::new("Linux", "x86_64", &["kupan-v2/v0.3.0"]);
-    fs::write(machine.root.join("releases/kupan-v2/v0.3.0/SHA256SUMS"), "").unwrap();
+    let machine = Machine::new("Linux", "x86_64", &["v0.3.0"]);
+    fs::write(machine.root.join("releases/v0.3.0/SHA256SUMS"), "").unwrap();
     let run = machine.install(&[]);
     assert!(run.failure().contains("does not list"), "{}", run.stderr());
     assert!(!machine.installed().exists());
 }
 
 #[test]
-fn it_says_so_when_there_is_no_release_of_this_client() {
-    let machine = Machine::new("Darwin", "arm64", &["kupan/v0.2.0", "kupan/v0.1.0"]);
+fn it_says_so_when_there_is_no_release_yet() {
+    let machine = Machine::new("Darwin", "arm64", &[]);
     let run = machine.install(&[]);
     assert_eq!(
         run.failure(),
-        "srcfl/kupan has no release of this kupan yet (no tag kupan-v2/v*)"
+        "srcfl/myller has no release of this myller yet (no tag v*)"
     );
 }
 
 #[test]
 fn it_says_so_when_there_is_no_file_for_the_machine() {
-    let machine = Machine::new("FreeBSD", "amd64", &["kupan-v2/v0.3.0"]);
+    let machine = Machine::new("FreeBSD", "amd64", &["v0.3.0"]);
     assert!(
         machine
             .install(&[])
             .failure()
-            .starts_with("there is no kupan for FreeBSD;")
+            .starts_with("there is no myller for FreeBSD;")
     );
-    let machine = Machine::new("Linux", "riscv64", &["kupan-v2/v0.3.0"]);
+    let machine = Machine::new("Linux", "riscv64", &["v0.3.0"]);
     assert!(
         machine
             .install(&[])
             .failure()
-            .starts_with("there is no kupan for riscv64;")
+            .starts_with("there is no myller for riscv64;")
     );
     assert_eq!(
         machine.calls(),
@@ -330,25 +318,25 @@ fn it_says_so_when_there_is_no_file_for_the_machine() {
 
 #[test]
 fn it_says_how_to_sign_in_until_there_is_a_config_file() {
-    let machine = Machine::new("Darwin", "arm64", &["kupan-v2/v0.3.0"]);
+    let machine = Machine::new("Darwin", "arm64", &["v0.3.0"]);
     let run = machine.install(&[]).ok();
     assert!(
         run.stdout()
-            .contains("pbpaste | kupan login --url https://kupan.launch.sourceful.dev"),
+            .contains("pbpaste | myller login --url https://myller.launch.sourceful.dev"),
         "{}",
         run.stdout()
     );
 
-    let config = machine.home().join(".config/kupan/config.toml");
+    let config = machine.home().join(".config/myller/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, "url = \"https://kupan.launch.sourceful.dev\"\n").unwrap();
+    fs::write(&config, "url = \"https://myller.launch.sourceful.dev\"\n").unwrap();
     let run = machine.install(&[]).ok();
-    assert!(!run.stdout().contains("kupan login"), "{}", run.stdout());
+    assert!(!run.stdout().contains("myller login"), "{}", run.stdout());
 }
 
 #[test]
 fn it_says_when_the_folder_is_not_on_the_path() {
-    let machine = Machine::new("Darwin", "arm64", &["kupan-v2/v0.3.0"]);
+    let machine = Machine::new("Darwin", "arm64", &["v0.3.0"]);
     let run = machine.install(&[]).ok();
     assert!(
         run.stdout().contains("is not on your PATH"),
@@ -363,65 +351,34 @@ fn it_says_when_the_folder_is_not_on_the_path() {
     );
     let run = machine.install(&[("PATH", &path)]).ok();
     assert!(!run.stdout().contains("PATH"), "{}", run.stdout());
-    assert!(!run.stdout().contains("another kupan"), "{}", run.stdout());
+    assert!(!run.stdout().contains("another myller"), "{}", run.stdout());
 }
 
 #[test]
-fn it_names_the_old_go_client_when_that_one_comes_first() {
-    let machine = Machine::new("Darwin", "arm64", &["kupan-v2/v0.3.0"]);
-    // The Go client answers `kupan version`.
+fn it_says_when_another_myller_comes_first() {
+    let machine = Machine::new("Darwin", "arm64", &["v0.3.0"]);
     machine.program(
-        "go/bin/kupan",
-        "#!/bin/sh\n[ \"$1\" = version ] && echo \"kupan 0.2.0\"\n",
-    );
-    let go = machine.root.join("go/bin");
-    let path = format!(
-        "{}:{}:{}",
-        go.display(),
-        machine.home().join(".local/bin").display(),
-        machine.path
-    );
-    let run = machine.install(&[("PATH", &path)]).ok();
-    let out = run.stdout();
-    assert!(
-        out.contains(&format!("another kupan first: {}/kupan\n", go.display())),
-        "{out}"
-    );
-    assert!(out.contains("That is the old Go client"), "{out}");
-    assert!(
-        out.contains(&format!("mv \"{0}/kupan\" \"{0}/kupan-go\"", go.display())),
-        "{out}"
-    );
-    assert!(
-        go.join("kupan").is_file(),
-        "the script must not touch the other kupan"
-    );
-}
-
-#[test]
-fn it_tells_another_copy_of_this_client_from_the_go_client() {
-    let machine = Machine::new("Darwin", "arm64", &["kupan-v2/v0.3.0"]);
-    // This client has no `version` subcommand: it exits 1.
-    machine.program(
-        "cargo/bin/kupan",
-        "#!/bin/sh\n[ \"$1\" = --version ] && echo \"kupan 0.1.0\"\n",
+        "cargo/bin/myller",
+        "#!/bin/sh\n[ \"$1\" = --version ] && echo \"myller 0.1.0\"\n",
     );
     let cargo = machine.root.join("cargo/bin");
     let path = format!("{}:{}", cargo.display(), machine.path);
     let run = machine.install(&[("PATH", &path)]).ok();
     let out = run.stdout();
     assert!(
-        out.contains(&format!("another kupan first: {}/kupan\n", cargo.display())),
+        out.contains(&format!(
+            "another myller first: {}/myller\n",
+            cargo.display()
+        )),
         "{out}"
     );
-    assert!(!out.contains("Go client"), "{out}");
-    assert!(out.contains("cargo uninstall kupan"), "{out}");
+    assert!(out.contains("cargo uninstall myller"), "{out}");
 }
 
 #[test]
 fn the_readme_the_script_and_the_mcp_instructions_give_the_same_line() {
-    let line = kupan::server::mcp::INSTALL_LINE;
+    let line = myller::server::mcp::INSTALL_LINE;
     assert!(include_str!("../README.md").contains(line));
     assert!(include_str!("../install.sh").contains(line));
-    assert!(kupan::server::mcp::INSTRUCTIONS.contains(&format!("`{line}`")));
+    assert!(myller::server::mcp::INSTRUCTIONS.contains(&format!("`{line}`")));
 }

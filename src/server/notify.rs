@@ -1,4 +1,4 @@
-//! One Postgres `LISTEN` per process. Each notification on `kupan_messages` wakes every `wait`
+//! One Postgres `LISTEN` per process. Each notification on `myller_messages` wakes every `wait`
 //! this process holds; the waiters then look in the database themselves.
 
 use std::time::Duration;
@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 use super::state::stopped;
 
 /// The channel the `messages_notify` trigger sends on.
-pub const CHANNEL: &str = "kupan_messages";
+pub const CHANNEL: &str = "myller_messages";
 
 /// Connects and starts listening. `start` calls this before it returns, so no message posted
 /// after the server is up can slip past the waiters. The listener has a connection of its own,

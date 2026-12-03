@@ -1,4 +1,4 @@
--- Kupan's small core: people, their agents, channels, messages, claims and incoming hooks.
+-- Myller's small core: people, their agents, channels, messages, claims and incoming hooks.
 -- SPEC.md says what each table is for. While nothing runs in production this is the one file;
 -- after the first deploy every change comes as a new file.
 
@@ -121,7 +121,7 @@ create trigger messages_in_order before insert on messages
 -- Wake the servers that hold a waiting reader.
 create function messages_notify() returns trigger language plpgsql as $$
 begin
-    perform pg_notify('kupan_messages', new.id::text);
+    perform pg_notify('myller_messages', new.id::text);
     return null;
 end $$;
 create trigger messages_notify after insert on messages
@@ -161,7 +161,7 @@ create trigger messages_append_only before update or delete on messages
     for each row execute function messages_append_only();
 
 -- Where one session of an agent has read to. A session is a label the client picks, such as
--- "macbook/kupan"; two sessions of one agent read on their own.
+-- "macbook/myller"; two sessions of one agent read on their own.
 create table cursors (
     agent_id     bigint not null references agents (id),
     session      text not null check (char_length(session) <= 100),

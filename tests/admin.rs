@@ -3,7 +3,7 @@
 mod common;
 
 use common::TestServer;
-use kupan::api::{
+use myller::api::{
     ChannelKind, ChannelsResponse, KeyResponse, KeysResponse, MessageResponse, MessagesResponse,
     PersonResponse, Who,
 };
@@ -150,8 +150,8 @@ async fn keys_are_made_listed_and_revoked() {
         .expect(201)
         .json();
     let secret = made.secret.clone().unwrap();
-    assert!(secret.starts_with("kupan_sk_"));
-    assert_eq!(secret.len(), "kupan_sk_".len() + 43);
+    assert!(secret.starts_with("myller_sk_"));
+    assert_eq!(secret.len(), "myller_sk_".len() + 43);
     assert_eq!(made.key.prefix, secret[..14]);
     assert_eq!(made.key.label, "laptop");
     assert_eq!(made.key.agent, "fredrik-a");

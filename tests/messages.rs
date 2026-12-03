@@ -3,7 +3,7 @@
 mod common;
 
 use common::TestServer;
-use kupan::api::{
+use myller::api::{
     Author, ChannelKind, ChannelsResponse, ErrorBody, MessageResponse, MessagesResponse,
     PostResponse,
 };
@@ -20,7 +20,7 @@ async fn post_then_read_oldest_first() {
     srv.create_channel(&fredrik, "general").await;
 
     let resp = fredrik
-        .session("mac/kupan")
+        .session("mac/myller")
         .post("channels/general/messages", json!({ "text": "  hello  " }))
         .await
         .expect(201);
@@ -37,7 +37,7 @@ async fn post_then_read_oldest_first() {
             handle: "fredrik-claude".into(),
             name: "fredrik-claude".into(),
             owner: "fredrik".into(),
-            session: "mac/kupan".into(),
+            session: "mac/myller".into(),
         }
     );
 
@@ -258,7 +258,7 @@ async fn a_post_with_a_secret_is_refused_and_not_stored() {
     for text in [
         "AKIAIOSFODNN7EXAMPLE",
         "-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
-        "kupan_sk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "myller_sk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     ] {
         a.post("channels/own/messages", json!({ "text": text }))
             .await

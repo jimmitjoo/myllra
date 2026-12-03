@@ -35,7 +35,7 @@ pub(crate) async fn login(global: &Global, env: Env<'_>) -> Result<Outcome> {
     let session = config::session(global.session.as_deref(), env);
     let me = Client::new(&url, &key, &session)?.me().await?;
     let path = config::config_path(env).ok_or_else(|| {
-        Fail("cannot tell where the config file goes: set KUPAN_CONFIG or HOME".into())
+        Fail("cannot tell where the config file goes: set MYLLER_CONFIG or HOME".into())
     })?;
     let file = config::FileConfig {
         url: Some(url.clone()),
@@ -62,7 +62,7 @@ fn read_key() -> Result<String> {
     if stdin.is_terminal() {
         return Err(Fail(
             "will not read a key typed at a terminal, where it would show; pipe it in, as in: \
-             kupan login --url URL < key-file, or pass --key KEY"
+             myller login --url URL < key-file, or pass --key KEY"
                 .into(),
         ));
     }
@@ -176,7 +176,7 @@ fn read_stdin_text() -> Result<String> {
     let mut stdin = std::io::stdin();
     if stdin.is_terminal() {
         return Err(Fail(
-            "no text: give it as an argument, or pipe it in, as in: echo hello | kupan post CHANNEL"
+            "no text: give it as an argument, or pipe it in, as in: echo hello | myller post CHANNEL"
                 .into(),
         ));
     }
@@ -297,7 +297,7 @@ pub(crate) async fn hook(global: &Global, env: Env<'_>, command: HookCommand) ->
                 render::clean_line(&hook.name),
                 render::clean_line(&hook.channel)
             ));
-            // Alone on its line, so that url=$(kupan hook add ...) gets just the address.
+            // Alone on its line, so that url=$(myller hook add ...) gets just the address.
             emit(&format!("{}\n", render::clean_line(url)))?;
             Ok(Outcome::Done)
         }

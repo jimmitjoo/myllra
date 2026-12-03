@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Api, TestServer};
-use kupan::api::{
+use myller::api::{
     ClaimResponse, ClaimState, DoneResponse, ErrorBody, Me, MessageResponse, MessagesResponse,
 };
 use serde_json::json;

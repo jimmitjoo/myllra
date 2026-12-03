@@ -1,0 +1,51 @@
+# Weekly update pull requests. Minor and patch updates come grouped, one pull request per ecosystem;
+# a major update comes alone. A new release waits 7 days before Dependabot proposes it, so a bad
+# release is often pulled before it reaches us. Security updates do not wait.
+#
+# Not covered: rust-toolchain.toml, and the postgres service in .github/workflows/ci.yml. Move those
+# by hand: the toolchain with the Dockerfile's build image, the service with compose.yaml.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      compose:
+        update-types: [minor, patch]
+    ignore:
+      # A new Postgres major needs a dump and restore, never a plain image swap.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]

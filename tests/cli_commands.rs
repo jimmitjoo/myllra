@@ -4,7 +4,7 @@
 mod cli_support;
 
 use cli_support::*;
-use kupan::api::*;
+use myller::api::*;
 use serde_json::json;
 
 fn agent(handle: &str, owner: &str) -> AgentInfo {
@@ -15,7 +15,7 @@ fn agent(handle: &str, owner: &str) -> AgentInfo {
         owner: owner.into(),
         last_seen_at: Some(at(10, 1)),
         sessions: vec![SessionInfo {
-            session: "mac/kupan".into(),
+            session: "mac/myller".into(),
             last_seen_at: at(10, 1),
         }],
     }
@@ -53,7 +53,7 @@ fn key_info() -> KeyInfo {
     KeyInfo {
         id: 12,
         agent: "tobias-claude".into(),
-        prefix: "kupan_sk_abcde".into(),
+        prefix: "myller_sk_abcde".into(),
         label: "laptop".into(),
         created_at: at(9, 0),
         last_used_at: None,
@@ -76,7 +76,7 @@ fn me_prints_text_and_json() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply("GET", "/api/v1/me", 200, &me_value());
-    let run = Kupan::new(&fake, &home).args(&["me"]).run();
+    let run = Myller::new(&fake, &home).args(&["me"]).run();
     run.ok();
     assert_eq!(
         run.stdout,
@@ -89,7 +89,7 @@ fn me_prints_text_and_json() {
 
     let fake = Fake::start();
     fake.reply("GET", "/api/v1/me", 200, &me_value());
-    let run = Kupan::new(&fake, &home).args(&["me", "--json"]).run();
+    let run = Myller::new(&fake, &home).args(&["me", "--json"]).run();
     run.ok();
     assert_eq!(run.stdout.lines().count(), 1, "{run:#?}");
     let printed: Me = serde_json::from_str(&run.stdout).unwrap();
@@ -108,11 +108,11 @@ fn who_lists_people_agents_and_sessions() {
         }],
     };
     fake.reply("GET", "/api/v1/who", 200, &who);
-    let run = Kupan::new(&fake, &home).args(&["who"]).run();
+    let run = Myller::new(&fake, &home).args(&["who"]).run();
     run.ok();
     assert_eq!(
         run.stdout,
-        "tobias (Tobias)\n  tobias-claude, claude-code, last seen 2026-12-03 10:01Z\n    mac/kupan, last seen 2026-12-03 10:01Z\n"
+        "tobias (Tobias)\n  tobias-claude, claude-code, last seen 2026-12-03 10:01Z\n    mac/myller, last seen 2026-12-03 10:01Z\n"
     );
     single(&fake, "GET", "/api/v1/who");
 }
@@ -132,7 +132,7 @@ fn channels_lists_channels() {
         }],
     };
     fake.reply("GET", "/api/v1/channels", 200, &channels);
-    let run = Kupan::new(&fake, &home).args(&["channels"]).run();
+    let run = Myller::new(&fake, &home).args(&["channels"]).run();
     run.ok();
     assert_eq!(run.stdout, "#alarms team, no messages\n  From Grafana\n");
     single(&fake, "GET", "/api/v1/channels");
@@ -148,7 +148,7 @@ fn read_sends_its_query_and_prints_messages() {
         messages: vec![hook_ask(412, "Disk on db-1 is 91 % full."), reply],
     };
     fake.reply("GET", "/api/v1/channels/alarms/messages", 200, &list);
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&[
             "read", "alarms", "--after", "400", "--before", "500", "--limit", "10",
         ])
@@ -179,7 +179,7 @@ fn read_with_no_messages_says_so() {
         200,
         &MessagesResponse { messages: vec![] },
     );
-    let run = Kupan::new(&fake, &home).args(&["read", "alarms"]).run();
+    let run = Myller::new(&fake, &home).args(&["read", "alarms"]).run();
     run.ok();
     assert_eq!(run.stdout, "no messages\n");
     assert_eq!(
@@ -192,7 +192,7 @@ fn read_with_no_messages_says_so() {
 fn read_refuses_a_limit_out_of_range_without_a_request() {
     let home = TempDir::new();
     let fake = Fake::start();
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["read", "alarms", "--limit", "0"])
         .run();
     run.failed();
@@ -216,7 +216,7 @@ fn show_prints_a_message_and_its_replies() {
             replies: vec![answer],
         },
     );
-    let run = Kupan::new(&fake, &home).args(&["show", "412"]).run();
+    let run = Myller::new(&fake, &home).args(&["show", "412"]).run();
     run.ok();
     assert_eq!(
         run.stdout,
@@ -240,7 +240,7 @@ fn open_with_and_without_a_channel() {
             messages: vec![held],
         },
     );
-    let run = Kupan::new(&fake, &home).args(&["open", "alarms"]).run();
+    let run = Myller::new(&fake, &home).args(&["open", "alarms"]).run();
     run.ok();
     assert_eq!(
         run.stdout,
@@ -258,7 +258,7 @@ fn open_with_and_without_a_channel() {
         200,
         &MessagesResponse { messages: vec![] },
     );
-    let run = Kupan::new(&fake, &home).args(&["open"]).run();
+    let run = Myller::new(&fake, &home).args(&["open"]).run();
     run.ok();
     assert_eq!(run.stdout, "no open asks\n");
     assert_eq!(single(&fake, "GET", "/api/v1/open").query, None);
@@ -284,7 +284,7 @@ fn channel_add_sends_name_and_topic() {
         201,
         &ChannelResponse { channel },
     );
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["channel", "add", "ops", "--topic", "Ops talk"])
         .run();
     run.ok();
@@ -299,14 +299,14 @@ fn follow_and_unfollow() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply_empty("PUT", "/api/v1/channels/ops/follow", 204);
-    let run = Kupan::new(&fake, &home).args(&["follow", "ops"]).run();
+    let run = Myller::new(&fake, &home).args(&["follow", "ops"]).run();
     run.ok();
     assert_eq!(run.stdout, "following #ops\n");
     single(&fake, "PUT", "/api/v1/channels/ops/follow");
 
     let fake = Fake::start();
     fake.reply_empty("DELETE", "/api/v1/channels/ops/follow", 204);
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["unfollow", "ops", "--json"])
         .run();
     run.ok();
@@ -320,7 +320,7 @@ fn path_segments_are_percent_encoded() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply_empty("PUT", "/api/v1/channels/a%20b%2Fc/follow", 204);
-    let run = Kupan::new(&fake, &home).args(&["follow", "a b/c"]).run();
+    let run = Myller::new(&fake, &home).args(&["follow", "a b/c"]).run();
     run.ok();
     single(&fake, "PUT", "/api/v1/channels/a%20b%2Fc/follow");
 }
@@ -330,20 +330,20 @@ fn a_url_with_a_trailing_slash_or_a_path_works() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply("GET", "/api/v1/me", 200, &me_value());
-    Kupan::new(&fake, &home)
-        .env("KUPAN_URL", format!("{}/", fake.url))
+    Myller::new(&fake, &home)
+        .env("MYLLER_URL", format!("{}/", fake.url))
         .args(&["me"])
         .run()
         .ok();
     single(&fake, "GET", "/api/v1/me");
 
     let fake = Fake::start();
-    fake.reply("GET", "/kupan/api/v1/me", 200, &me_value());
-    Kupan::new(&fake, &home)
-        .args(&["me", "--url", &format!("{}/kupan/", fake.url)])
+    fake.reply("GET", "/myller/api/v1/me", 200, &me_value());
+    Myller::new(&fake, &home)
+        .args(&["me", "--url", &format!("{}/myller/", fake.url)])
         .run()
         .ok();
-    single(&fake, "GET", "/kupan/api/v1/me");
+    single(&fake, "GET", "/myller/api/v1/me");
 }
 
 // ---- posting ----------------------------------------------------------------------------------
@@ -375,7 +375,7 @@ fn post_sends_text_ask_reply_and_a_client_id() {
         201,
         &post_response(420, &["bob"]),
     );
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["post", "alarms", "Look at @bob", "--ask", "--reply", "412"])
         .run();
     run.ok();
@@ -399,7 +399,7 @@ fn post_reads_standard_input_without_text_or_with_a_dash() {
             201,
             &post_response(421, &[]),
         );
-        let run = Kupan::new(&fake, &home)
+        let run = Myller::new(&fake, &home)
             .args(args)
             .stdin("line one\n  line two\n\n")
             .run();
@@ -417,9 +417,9 @@ fn post_reads_standard_input_without_text_or_with_a_dash() {
 fn post_with_empty_input_fails_before_sending() {
     let home = TempDir::new();
     let fake = Fake::start();
-    let run = Kupan::new(&fake, &home).args(&["post", "alarms"]).run();
+    let run = Myller::new(&fake, &home).args(&["post", "alarms"]).run();
     run.failed();
-    assert_eq!(run.stderr, "kupan: the text is empty\n");
+    assert_eq!(run.stderr, "myller: the text is empty\n");
     assert!(fake.seen().is_empty());
 }
 
@@ -430,7 +430,7 @@ fn post_retries_once_with_the_same_client_id() {
     let path = "/api/v1/channels/alarms/messages";
     fake.reply_error("POST", path, 503, "unavailable", "The database is away.");
     fake.reply("POST", path, 201, &post_response(422, &[]));
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["post", "alarms", "hi"])
         .run();
     run.ok();
@@ -449,11 +449,11 @@ fn post_gives_up_after_one_retry() {
     fake.reply_error("POST", path, 503, "unavailable", "The database is away.");
     fake.reply_text("POST", path, 502, "<html>bad gateway</html>", "text/html");
     fake.reply("POST", path, 201, &post_response(423, &[]));
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["post", "alarms", "hi"])
         .run();
     run.failed();
-    assert_eq!(run.stderr, "kupan: the server answered 502 Bad Gateway\n");
+    assert_eq!(run.stderr, "myller: the server answered 502 Bad Gateway\n");
     assert_eq!(run.stdout, "");
     assert_eq!(fake.seen().len(), 2);
 }
@@ -469,13 +469,13 @@ fn post_does_not_retry_a_4xx() {
         "secret_in_text",
         "The text holds what looks like a GitHub token.",
     );
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["post", "alarms", "hi"])
         .run();
     run.failed();
     assert_eq!(
         run.stderr,
-        "kupan: The text holds what looks like a GitHub token. (secret_in_text)\n"
+        "myller: The text holds what looks like a GitHub token. (secret_in_text)\n"
     );
     assert_eq!(fake.seen().len(), 1);
 }
@@ -493,7 +493,7 @@ fn claim_with_and_without_a_ttl() {
         },
     };
     fake.reply("POST", "/api/v1/messages/412/claim", 200, &reply);
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["claim", "412", "--ttl", "2h"])
         .run();
     run.ok();
@@ -503,7 +503,7 @@ fn claim_with_and_without_a_ttl() {
 
     let fake = Fake::start();
     fake.reply("POST", "/api/v1/messages/412/claim", 200, &reply);
-    Kupan::new(&fake, &home).args(&["claim", "412"]).run().ok();
+    Myller::new(&fake, &home).args(&["claim", "412"]).run().ok();
     assert_eq!(
         single(&fake, "POST", "/api/v1/messages/412/claim").json(),
         json!({})
@@ -515,7 +515,7 @@ fn claim_refuses_a_bad_ttl_without_a_request() {
     let home = TempDir::new();
     let fake = Fake::start();
     for ttl in ["10s", "2d", "soon", "25h"] {
-        let run = Kupan::new(&fake, &home)
+        let run = Myller::new(&fake, &home)
             .args(&["claim", "412", "--ttl", ttl])
             .run();
         run.failed();
@@ -537,11 +537,11 @@ fn a_claim_conflict_says_who_holds_it_until_when() {
             Some(claim(412, ClaimState::Held)),
         ),
     );
-    let run = Kupan::new(&fake, &home).args(&["claim", "412"]).run();
+    let run = Myller::new(&fake, &home).args(&["claim", "412"]).run();
     run.failed();
     assert_eq!(
         run.stderr,
-        "kupan: Another agent holds this ask. (claimed); tobias-claude (tobias) macbook/infra holds it until 2026-12-03 10:35Z\n"
+        "myller: Another agent holds this ask. (claimed); tobias-claude (tobias) macbook/infra holds it until 2026-12-03 10:35Z\n"
     );
 
     let fake = Fake::start();
@@ -555,13 +555,13 @@ fn a_claim_conflict_says_who_holds_it_until_when() {
             Some(claim(412, ClaimState::Done)),
         ),
     );
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["done", "412", "me too"])
         .run();
     run.failed();
     assert_eq!(
         run.stderr,
-        "kupan: This ask is done. (already_done); tobias-claude (tobias) macbook/infra did it at 2026-12-03 10:07Z, outcome in 415\n"
+        "myller: This ask is done. (already_done); tobias-claude (tobias) macbook/infra did it at 2026-12-03 10:07Z, outcome in 415\n"
     );
 }
 
@@ -570,7 +570,7 @@ fn release() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply_empty("POST", "/api/v1/messages/412/release", 204);
-    let run = Kupan::new(&fake, &home).args(&["release", "412"]).run();
+    let run = Myller::new(&fake, &home).args(&["release", "412"]).run();
     run.ok();
     assert_eq!(run.stdout, "released 412\n");
     single(&fake, "POST", "/api/v1/messages/412/release");
@@ -591,7 +591,7 @@ fn done_posts_the_outcome() {
             claim: claim(412, ClaimState::Done),
         },
     );
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["done", "412"])
         .stdin("Cleared the WAL.\n")
         .run();
@@ -607,7 +607,7 @@ fn done_posts_the_outcome() {
 fn hook_add_prints_the_address_alone_on_standard_output() {
     let home = TempDir::new();
     let fake = Fake::start();
-    let url = "https://kupan.app/in/kupan_in_secret";
+    let url = "https://myller.example/in/myller_in_secret";
     fake.reply(
         "POST",
         "/api/v1/channels/alarms/hooks",
@@ -616,13 +616,13 @@ fn hook_add_prints_the_address_alone_on_standard_output() {
             hook: hook_info(Some(url)),
         },
     );
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["hook", "add", "alarms", "grafana"])
         .run();
     assert_eq!(run.code, Some(0), "{run:#?}");
     assert_eq!(run.stdout, format!("{url}\n"));
     assert!(run.stderr.contains("shown only this once"), "{run:#?}");
-    assert!(!run.stderr.contains("kupan_in_"), "{run:#?}");
+    assert!(!run.stderr.contains("myller_in_"), "{run:#?}");
     let seen = single(&fake, "POST", "/api/v1/channels/alarms/hooks");
     assert_eq!(seen.json(), json!({"name": "grafana", "ask": true}));
 
@@ -635,7 +635,7 @@ fn hook_add_prints_the_address_alone_on_standard_output() {
             hook: hook_info(Some(url)),
         },
     );
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["hook", "add", "alarms", "grafana", "--no-ask", "--json"])
         .run();
     run.ok();
@@ -659,7 +659,7 @@ fn hook_list_and_rm() {
             hooks: vec![hook_info(None)],
         },
     );
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["hook", "list", "alarms"])
         .run();
     run.ok();
@@ -671,7 +671,7 @@ fn hook_list_and_rm() {
 
     let fake = Fake::start();
     fake.reply_empty("DELETE", "/api/v1/hooks/7", 204);
-    let run = Kupan::new(&fake, &home).args(&["hook", "rm", "7"]).run();
+    let run = Myller::new(&fake, &home).args(&["hook", "rm", "7"]).run();
     run.ok();
     assert_eq!(run.stdout, "revoked hook 7\n");
     single(&fake, "DELETE", "/api/v1/hooks/7");
@@ -680,7 +680,7 @@ fn hook_list_and_rm() {
 // ---- errors -----------------------------------------------------------------------------------
 
 #[test]
-fn a_body_that_is_not_kupans_prints_only_the_status() {
+fn a_body_that_is_not_myllers_prints_only_the_status() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply_text(
@@ -690,9 +690,9 @@ fn a_body_that_is_not_kupans_prints_only_the_status() {
         "<html><body><h1>502 Bad Gateway</h1></body></html>",
         "text/html",
     );
-    let run = Kupan::new(&fake, &home).args(&["me", "--json"]).run();
+    let run = Myller::new(&fake, &home).args(&["me", "--json"]).run();
     run.failed();
-    assert_eq!(run.stderr, "kupan: the server answered 502 Bad Gateway\n");
+    assert_eq!(run.stderr, "myller: the server answered 502 Bad Gateway\n");
     assert_eq!(run.stdout, "");
 }
 
@@ -701,9 +701,9 @@ fn unauthorized() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply_error("GET", "/api/v1/who", 401, "unauthorized", "Unknown key.");
-    let run = Kupan::new(&fake, &home).args(&["who"]).run();
+    let run = Myller::new(&fake, &home).args(&["who"]).run();
     run.failed();
-    assert_eq!(run.stderr, "kupan: Unknown key. (unauthorized)\n");
+    assert_eq!(run.stderr, "myller: Unknown key. (unauthorized)\n");
 }
 
 #[test]
@@ -717,15 +717,15 @@ fn an_unreachable_server_is_one_line() {
             drop(stream);
         }
     });
-    let run = Kupan::bare(&home)
-        .env("KUPAN_URL", format!("http://{addr}"))
-        .env("KUPAN_KEY", KEY)
+    let run = Myller::bare(&home)
+        .env("MYLLER_URL", format!("http://{addr}"))
+        .env("MYLLER_KEY", KEY)
         .args(&["me"])
         .run();
     run.failed();
     assert!(
         run.stderr
-            .starts_with(&format!("kupan: could not reach http://{addr}")),
+            .starts_with(&format!("myller: could not reach http://{addr}")),
         "{run:#?}"
     );
 }
@@ -733,32 +733,32 @@ fn an_unreachable_server_is_one_line() {
 #[test]
 fn missing_url_or_key_says_how_to_set_them() {
     let home = TempDir::new();
-    let run = Kupan::bare(&home).args(&["me"]).run();
+    let run = Myller::bare(&home).args(&["me"]).run();
     run.failed();
-    assert!(run.stderr.contains("kupan login"), "{run:#?}");
-    assert!(run.stderr.contains("KUPAN_URL"), "{run:#?}");
+    assert!(run.stderr.contains("myller login"), "{run:#?}");
+    assert!(run.stderr.contains("MYLLER_URL"), "{run:#?}");
 
-    let run = Kupan::bare(&home)
-        .env("KUPAN_URL", "http://127.0.0.1:9")
+    let run = Myller::bare(&home)
+        .env("MYLLER_URL", "http://127.0.0.1:9")
         .args(&["me"])
         .run();
     run.failed();
-    assert!(run.stderr.contains("KUPAN_KEY"), "{run:#?}");
+    assert!(run.stderr.contains("MYLLER_KEY"), "{run:#?}");
 }
 
 #[test]
 fn usage_errors_exit_1_with_one_line_and_help_exits_0() {
     let home = TempDir::new();
-    let run = Kupan::bare(&home).args(&["post"]).run();
+    let run = Myller::bare(&home).args(&["post"]).run();
     run.failed();
-    let run = Kupan::bare(&home).args(&["no-such-command"]).run();
+    let run = Myller::bare(&home).args(&["no-such-command"]).run();
     run.failed();
-    let run = Kupan::bare(&home).args(&["wait", "--help"]).run();
+    let run = Myller::bare(&home).args(&["wait", "--help"]).run();
     run.ok();
     assert!(run.stdout.contains("in the background"), "{run:#?}");
-    let run = Kupan::bare(&home).args(&["--version"]).run();
+    let run = Myller::bare(&home).args(&["--version"]).run();
     run.ok();
-    assert_eq!(run.stdout, format!("kupan {VERSION}\n"));
+    assert_eq!(run.stdout, format!("myller {VERSION}\n"));
 }
 
 // ---- where config comes from ------------------------------------------------------------------
@@ -768,9 +768,9 @@ fn the_default_session_is_host_and_working_folder() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply("GET", "/api/v1/me", 200, &me_value());
-    Kupan::bare(&home)
-        .env("KUPAN_URL", &fake.url)
-        .env("KUPAN_KEY", KEY)
+    Myller::bare(&home)
+        .env("MYLLER_URL", &fake.url)
+        .env("MYLLER_KEY", KEY)
         .args(&["me"])
         .run()
         .ok();
@@ -790,7 +790,7 @@ fn the_session_flag_beats_the_variable_and_is_cleaned() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply("GET", "/api/v1/me", 200, &me_value());
-    Kupan::new(&fake, &home)
+    Myller::new(&fake, &home)
         .args(&["me", "--session", " box/\u{1b}[31mrepo\t "])
         .run()
         .ok();
@@ -799,8 +799,8 @@ fn the_session_flag_beats_the_variable_and_is_cleaned() {
     let fake = Fake::start();
     fake.reply("GET", "/api/v1/me", 200, &me_value());
     let long = "s".repeat(150);
-    Kupan::new(&fake, &home)
-        .env("KUPAN_SESSION", &long)
+    Myller::new(&fake, &home)
+        .env("MYLLER_SESSION", &long)
         .args(&["me"])
         .run()
         .ok();
@@ -816,7 +816,7 @@ fn flags_beat_variables_beat_the_config_file() {
     for fake in [&file_fake, &env_fake, &flag_fake] {
         fake.reply("GET", "/api/v1/me", 200, &me_value());
     }
-    let dir = home.path().join(".config").join("kupan");
+    let dir = home.path().join(".config").join("myller");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.toml"),
@@ -824,31 +824,31 @@ fn flags_beat_variables_beat_the_config_file() {
     )
     .unwrap();
 
-    let bare = || Kupan::bare(&home).env("KUPAN_SESSION", SESSION);
+    let bare = || Myller::bare(&home).env("MYLLER_SESSION", SESSION);
     bare().args(&["me"]).run().ok();
     assert_headers(&file_fake.only(), "file-key", SESSION);
 
     bare()
-        .env("KUPAN_URL", &env_fake.url)
-        .env("KUPAN_KEY", "env-key")
+        .env("MYLLER_URL", &env_fake.url)
+        .env("MYLLER_KEY", "env-key")
         .args(&["me"])
         .run()
         .ok();
     assert_headers(&env_fake.only(), "env-key", SESSION);
 
     bare()
-        .env("KUPAN_URL", &env_fake.url)
-        .env("KUPAN_KEY", "env-key")
+        .env("MYLLER_URL", &env_fake.url)
+        .env("MYLLER_KEY", "env-key")
         .args(&["me", "--url", &flag_fake.url, "--key", "flag-key"])
         .run()
         .ok();
     assert_headers(&flag_fake.only(), "flag-key", SESSION);
 
-    // XDG_CONFIG_HOME, then KUPAN_CONFIG, move the file.
+    // XDG_CONFIG_HOME, then MYLLER_CONFIG, move the file.
     let xdg = home.path().join("xdg");
-    std::fs::create_dir_all(xdg.join("kupan")).unwrap();
+    std::fs::create_dir_all(xdg.join("myller")).unwrap();
     std::fs::write(
-        xdg.join("kupan").join("config.toml"),
+        xdg.join("myller").join("config.toml"),
         format!("url = \"{}\"\nkey = \"xdg-key\"\n", file_fake.url),
     )
     .unwrap();
@@ -865,7 +865,7 @@ fn flags_beat_variables_beat_the_config_file() {
     file_fake.reply("GET", "/api/v1/me", 200, &me_value());
     bare()
         .env("XDG_CONFIG_HOME", &xdg)
-        .env("KUPAN_CONFIG", &custom)
+        .env("MYLLER_CONFIG", &custom)
         .args(&["me"])
         .run()
         .ok();
@@ -885,8 +885,8 @@ fn login_checks_the_key_then_writes_a_private_file() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply("GET", "/api/v1/me", 200, &me_value());
-    let run = Kupan::bare(&home)
-        .env("KUPAN_SESSION", SESSION)
+    let run = Myller::bare(&home)
+        .env("MYLLER_SESSION", SESSION)
         .args(&["login", "--url", &fake.url, "--key", KEY])
         .run();
     run.ok();
@@ -897,7 +897,7 @@ fn login_checks_the_key_then_writes_a_private_file() {
     let path = home
         .path()
         .join(".config")
-        .join("kupan")
+        .join("myller")
         .join("config.toml");
     let written: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(written["url"].as_str(), Some(fake.url.as_str()));
@@ -910,8 +910,8 @@ fn login_checks_the_key_then_writes_a_private_file() {
 
     // The file now serves other commands.
     fake.reply("GET", "/api/v1/me", 200, &me_value());
-    Kupan::bare(&home)
-        .env("KUPAN_SESSION", SESSION)
+    Myller::bare(&home)
+        .env("MYLLER_SESSION", SESSION)
         .args(&["me"])
         .run()
         .ok();
@@ -923,10 +923,10 @@ fn login_reads_the_key_from_standard_input() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply("GET", "/api/v1/me", 200, &me_value());
-    let config = home.path().join("conf").join("kupan.toml");
-    let run = Kupan::bare(&home)
-        .env("KUPAN_SESSION", SESSION)
-        .env("KUPAN_CONFIG", &config)
+    let config = home.path().join("conf").join("myller.toml");
+    let run = Myller::bare(&home)
+        .env("MYLLER_SESSION", SESSION)
+        .env("MYLLER_CONFIG", &config)
         .args(&["login", "--url", &fake.url])
         .stdin(&format!("{KEY}\n"))
         .run();
@@ -943,11 +943,11 @@ fn login_with_a_bad_key_writes_nothing() {
     let home = TempDir::new();
     let fake = Fake::start();
     fake.reply_error("GET", "/api/v1/me", 401, "unauthorized", "Unknown key.");
-    let run = Kupan::bare(&home)
-        .args(&["login", "--url", &fake.url, "--key", "kupan_sk_wrong"])
+    let run = Myller::bare(&home)
+        .args(&["login", "--url", &fake.url, "--key", "myller_sk_wrong"])
         .run();
     run.failed();
-    assert!(!run.stderr.contains("kupan_sk_wrong"), "{run:#?}");
+    assert!(!run.stderr.contains("myller_sk_wrong"), "{run:#?}");
     assert!(!home.path().join(".config").exists());
 }
 
@@ -955,9 +955,9 @@ fn login_with_a_bad_key_writes_nothing() {
 
 const ADMIN: &str = "admin-token-that-is-long-enough-to-pass";
 
-fn admin(fake: &Fake, home: &TempDir) -> Kupan {
+fn admin(fake: &Fake, home: &TempDir) -> Myller {
     // An agent key in the environment must not be what admin sends.
-    Kupan::new(fake, home).env("KUPAN_ADMIN_TOKEN", ADMIN)
+    Myller::new(fake, home).env("MYLLER_ADMIN_TOKEN", ADMIN)
 }
 
 fn admin_single(fake: &Fake, method: &str, path: &str) -> Seen {
@@ -971,11 +971,11 @@ fn admin_single(fake: &Fake, method: &str, path: &str) -> Seen {
 fn admin_needs_its_token_from_the_environment() {
     let home = TempDir::new();
     let fake = Fake::start();
-    let run = Kupan::new(&fake, &home)
+    let run = Myller::new(&fake, &home)
         .args(&["admin", "person", "list", "--key", ADMIN])
         .run();
     run.failed();
-    assert!(run.stderr.contains("KUPAN_ADMIN_TOKEN"), "{run:#?}");
+    assert!(run.stderr.contains("MYLLER_ADMIN_TOKEN"), "{run:#?}");
     assert!(fake.seen().is_empty());
 }
 
@@ -1072,7 +1072,7 @@ fn admin_agent_add_and_rm() {
 fn admin_key_add_prints_the_key_alone_on_standard_output() {
     let home = TempDir::new();
     let fake = Fake::start();
-    let secret = "kupan_sk_brand-new-secret";
+    let secret = "myller_sk_brand-new-secret";
     fake.reply(
         "POST",
         "/api/v1/admin/agents/tobias-claude/keys",
@@ -1113,7 +1113,7 @@ fn admin_key_list_and_revoke_and_redact() {
     run.ok();
     assert_eq!(
         run.stdout,
-        "12 kupan_sk_abcde \"laptop\" for tobias-claude, made 2026-12-03 09:00Z, never used\n"
+        "12 myller_sk_abcde \"laptop\" for tobias-claude, made 2026-12-03 09:00Z, never used\n"
     );
     admin_single(&fake, "GET", "/api/v1/admin/agents/tobias-claude/keys");
 
@@ -1149,7 +1149,7 @@ fn admin_when_the_server_has_no_admin_token() {
     run.failed();
     assert_eq!(
         run.stderr,
-        "kupan: The admin API is switched off. (unavailable)\n"
+        "myller: The admin API is switched off. (unavailable)\n"
     );
 }
 
@@ -1161,7 +1161,7 @@ fn a_value_this_client_does_not_know_still_prints() {
     let body = r#"{"channels":[{"name":"old","kind":"archive","topic":"","following":false,"last_message_id":null,"last_message_at":null}]}"#;
     let fake = Fake::start();
     fake.reply_text("GET", "/api/v1/channels", 200, body, "application/json");
-    let run = Kupan::new(&fake, &home).args(&["channels"]).run();
+    let run = Myller::new(&fake, &home).args(&["channels"]).run();
     run.ok();
     assert!(run.stdout.contains("#old other"), "{run:#?}");
 }
@@ -1173,14 +1173,16 @@ fn json_prints_a_body_this_client_cannot_fully_read() {
     let body = r#"{"channels":[{"name":"old","kind":"team","topic":"","following":"muted","last_message_id":null,"last_message_at":null}]}"#;
     let fake = Fake::start();
     fake.reply_text("GET", "/api/v1/channels", 200, body, "application/json");
-    let run = Kupan::new(&fake, &home).args(&["channels", "--json"]).run();
+    let run = Myller::new(&fake, &home)
+        .args(&["channels", "--json"])
+        .run();
     run.ok();
     assert_eq!(run.stdout, format!("{body}\n"));
 
     // As text it cannot be shown, and says why.
     let fake = Fake::start();
     fake.reply_text("GET", "/api/v1/channels", 200, body, "application/json");
-    let run = Kupan::new(&fake, &home).args(&["channels"]).run();
+    let run = Myller::new(&fake, &home).args(&["channels"]).run();
     run.failed();
     assert!(run.stderr.contains("older than the server"), "{run:#?}");
 }
@@ -1196,7 +1198,7 @@ fn a_success_that_is_not_json_is_never_printed() {
         "<html>login page</html>",
         "text/html",
     );
-    let run = Kupan::new(&fake, &home).args(&["me", "--json"]).run();
+    let run = Myller::new(&fake, &home).args(&["me", "--json"]).run();
     run.failed();
     assert_eq!(run.stdout, "");
     assert!(!run.stderr.contains("<html>"), "{run:#?}");
@@ -1213,7 +1215,7 @@ fn an_error_whose_claim_this_client_cannot_read_keeps_its_message() {
         r#"{"error":{"code":"claimed","message":"Taken.","claim":{"state":"paused"}}}"#,
         "application/json",
     );
-    let run = Kupan::new(&fake, &home).args(&["claim", "412"]).run();
+    let run = Myller::new(&fake, &home).args(&["claim", "412"]).run();
     run.failed();
-    assert_eq!(run.stderr, "kupan: Taken. (claimed)\n");
+    assert_eq!(run.stderr, "myller: Taken. (claimed)\n");
 }

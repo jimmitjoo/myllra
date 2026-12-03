@@ -3,7 +3,7 @@
 mod common;
 
 use common::TestServer;
-use kupan::api::{KeysResponse, Me, Who};
+use myller::api::{KeysResponse, Me, Who};
 
 #[tokio::test]
 async fn a_missing_key_is_401() {
@@ -15,7 +15,7 @@ async fn a_missing_key_is_401() {
 async fn a_wrong_key_is_401() {
     let srv = TestServer::start().await;
     srv.person_with_agent("fredrik", "fredrik-claude").await;
-    srv.agent("kupan_sk_not-a-real-key-at-all-not-one-bit-of-it")
+    srv.agent("myller_sk_not-a-real-key-at-all-not-one-bit-of-it")
         .get("me")
         .await
         .expect_error(401, "unauthorized");
@@ -111,7 +111,7 @@ async fn who_lists_live_people_agents_and_recent_sessions() {
         .delete("admin/agents/fredrik-old")
         .await
         .expect(204);
-    fredrik.session("mac/kupan").start_cursor().await;
+    fredrik.session("mac/myller").start_cursor().await;
 
     let who: Who = fredrik.get("who").await.expect(200).json();
     let handles: Vec<&str> = who.persons.iter().map(|p| p.handle.as_str()).collect();
@@ -127,7 +127,7 @@ async fn who_lists_live_people_agents_and_recent_sessions() {
         .iter()
         .map(|s| s.session.as_str())
         .collect();
-    assert_eq!(sessions, vec!["mac/kupan"]);
+    assert_eq!(sessions, vec!["mac/myller"]);
 }
 
 #[tokio::test]

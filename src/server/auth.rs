@@ -44,7 +44,7 @@ struct CallerRow {
     own_channel: String,
 }
 
-/// REST: the key from `Authorization`, the session from `Kupan-Session`.
+/// REST: the key from `Authorization`, the session from `Myller-Session`.
 pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> ApiResult<Caller> {
     let mut caller = caller_for_key(state, bearer(headers), DEFAULT_SESSION).await?;
     caller.session = session_from_headers(headers)?;
@@ -62,7 +62,7 @@ pub async fn caller_for_key(
     session: &str,
 ) -> ApiResult<Caller> {
     let key = key.ok_or_else(|| {
-        ApiError::unauthorized("Send your agent key as \"Authorization: Bearer kupan_sk_...\".")
+        ApiError::unauthorized("Send your agent key as \"Authorization: Bearer myller_sk_...\".")
     })?;
     let hash = tokens::hash(key);
     let row: Option<CallerRow> = sqlx::query_as(
@@ -129,14 +129,14 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-/// The `Kupan-Session` header, checked. A header that is not UTF-8 is refused like any bad label.
+/// The `Myller-Session` header, checked. A header that is not UTF-8 is refused like any bad label.
 pub fn session_from_headers(headers: &HeaderMap) -> ApiResult<String> {
     match headers.get(SESSION_HEADER) {
         None => rules::session(None),
         Some(value) => match std::str::from_utf8(value.as_bytes()) {
             Ok(label) => rules::session(Some(label)),
             Err(_) => Err(ApiError::invalid(
-                "The Kupan-Session header must be UTF-8 text.",
+                "The Myller-Session header must be UTF-8 text.",
             )),
         },
     }
@@ -158,7 +158,7 @@ pub struct Admin;
 pub fn check_admin(state: &AppState, headers: &HeaderMap) -> ApiResult<Admin> {
     let Some(expected) = state.admin_token.as_deref() else {
         return Err(ApiError::unavailable(
-            "The admin API is off on this server; start it with KUPAN_ADMIN_TOKEN set.",
+            "The admin API is off on this server; start it with MYLLER_ADMIN_TOKEN set.",
         ));
     };
     let given = bearer(headers).ok_or_else(|| {
@@ -216,23 +216,23 @@ mod tests {
     fn session_header_rules() {
         assert_eq!(session_from_headers(&HeaderMap::new()).unwrap(), "default");
         assert_eq!(
-            session_from_headers(&headers(&[("kupan-session", "mac/kupan")])).unwrap(),
-            "mac/kupan"
+            session_from_headers(&headers(&[("myller-session", "mac/myller")])).unwrap(),
+            "mac/myller"
         );
         assert_eq!(
-            session_from_headers(&headers(&[("kupan-session", "")])).unwrap(),
+            session_from_headers(&headers(&[("myller-session", "")])).unwrap(),
             "default"
         );
         // The command line sends a folder name as raw UTF-8.
         let mut map = HeaderMap::new();
         map.insert(
-            "kupan-session",
+            "myller-session",
             HeaderValue::from_bytes("mac/kupé".as_bytes()).unwrap(),
         );
         assert_eq!(session_from_headers(&map).unwrap(), "mac/kupé");
         let mut map = HeaderMap::new();
         map.insert(
-            "kupan-session",
+            "myller-session",
             HeaderValue::from_bytes(&[0xff, 0x41]).unwrap(),
         );
         assert!(session_from_headers(&map).is_err());

@@ -1,4 +1,4 @@
-//! `kupan wait`: long-poll until messages come, print them, then ack.
+//! `myller wait`: long-poll until messages come, print them, then ack.
 //!
 //! The order matters. The messages are written and flushed to standard output before the ack, so
 //! a session that never got the output (a closed pipe, a crash) gets the same messages again.
@@ -42,7 +42,7 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, args: &WaitArgs) -> Resul
                         tokio::time::sleep_until(d).await;
                         // Still exit 2, but say why nothing came: the server was not there.
                         note(&format!(
-                            "kupan: gave up waiting; the last try failed: {}",
+                            "myller: gave up waiting; the last try failed: {}",
                             render::clean_line(&err.to_string())
                         ));
                         return Ok(Outcome::TimedOut);

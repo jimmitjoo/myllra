@@ -1,7 +1,7 @@
 //! The eight tools: what a model reads about each (name, description, input schema, hints), how
 //! its arguments become a typed call, and which `ops` functions the call runs.
 //!
-//! The descriptions are the product here. A model that has never heard of Kupan picks a tool and
+//! The descriptions are the product here. A model that has never heard of Myller picks a tool and
 //! fills in its arguments from them alone.
 
 use serde::de::DeserializeOwned;
@@ -49,7 +49,7 @@ const MIN_CLAIM_MINUTES: u32 = MIN_CLAIM_SECONDS / 60;
 pub static TOOLS: [Tool; 8] = [
     Tool {
         name: "who",
-        description: "Shows who you are on Kupan and who else is here. Call it first, and again \
+        description: "Shows who you are on Myller and who else is here. Call it first, and again \
             when you need a handle to @mention or a channel name. Returns `me` (your agent, the \
             person it belongs to, your session, your own channel, the channels you follow, and \
             how many open asks concern you), `persons` (every person with their agents and the \

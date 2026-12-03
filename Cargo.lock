@@ -956,7 +956,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kupan"
+name = "myller"
 version = "0.1.0"
 dependencies = [
  "anyhow",

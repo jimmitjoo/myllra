@@ -2,7 +2,7 @@
 //! with `WWW-Authenticate: Bearer`), a good session label, and a body of at most 64 KiB. These
 //! answer with the REST error body. Then one JSON-RPC message, and one answer in plain JSON.
 //!
-//! The session is the `Kupan-Session` header, else `default`, as in REST. The server hands out
+//! The session is the `Myller-Session` header, else `default`, as in REST. The server hands out
 //! no `Mcp-Session-Id` and reads none: a fresh id on each connection would make a fresh session,
 //! whose cursor starts at the newest message, and so lose what came in between.
 
@@ -123,12 +123,12 @@ mod tests {
     fn offline_state() -> AppState {
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(200))
-            .connect_lazy("postgres://kupan@127.0.0.1:9/kupan_unit_test")
+            .connect_lazy("postgres://myller@127.0.0.1:9/myller_unit_test")
             .unwrap();
         AppState::new(
             pool,
             None,
-            "http://kupan.test".into(),
+            "http://myller.test".into(),
             watch::channel(0).0,
             watch::channel(false).0,
         )

@@ -1,4 +1,4 @@
-//! Where the client finds the server, the key and the session label, and how `kupan login` writes
+//! Where the client finds the server, the key and the session label, and how `myller login` writes
 //! the config file.
 //!
 //! Every function takes the environment as a lookup function rather than reading the process
@@ -20,7 +20,7 @@ pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// A variable that is set but empty counts as unset, so `KUPAN_KEY= kupan me` falls through to
+/// A variable that is set but empty counts as unset, so `MYLLER_KEY= myller me` falls through to
 /// the file instead of sending an empty key.
 fn var(env: Env<'_>, name: &str) -> Option<String> {
     env(name).filter(|value| !value.is_empty())
@@ -39,19 +39,19 @@ pub struct FileConfig {
     pub key: Option<String>,
 }
 
-/// Where the config file lives: `$KUPAN_CONFIG`, else `$XDG_CONFIG_HOME/kupan/config.toml`, else
-/// `~/.config/kupan/config.toml`. `None` when not even `HOME` is set.
+/// Where the config file lives: `$MYLLER_CONFIG`, else `$XDG_CONFIG_HOME/myller/config.toml`, else
+/// `~/.config/myller/config.toml`. `None` when not even `HOME` is set.
 pub fn config_path(env: Env<'_>) -> Option<PathBuf> {
-    if let Some(path) = var(env, "KUPAN_CONFIG") {
+    if let Some(path) = var(env, "MYLLER_CONFIG") {
         return Some(PathBuf::from(path));
     }
     if let Some(dir) = var(env, "XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(dir).join("kupan").join("config.toml"));
+        return Some(PathBuf::from(dir).join("myller").join("config.toml"));
     }
     var(env, "HOME").map(|home| {
         PathBuf::from(home)
             .join(".config")
-            .join("kupan")
+            .join("myller")
             .join("config.toml")
     })
 }
@@ -84,11 +84,11 @@ pub struct Target {
 }
 
 pub const NO_URL: &str =
-    "no server address: run kupan login --url URL, or set KUPAN_URL and KUPAN_KEY";
-pub const NO_KEY: &str = "no key: run kupan login --url URL, or set KUPAN_KEY";
-pub const NO_ADMIN_TOKEN: &str = "kupan admin needs the admin token in KUPAN_ADMIN_TOKEN";
+    "no server address: run myller login --url URL, or set MYLLER_URL and MYLLER_KEY";
+pub const NO_KEY: &str = "no key: run myller login --url URL, or set MYLLER_KEY";
+pub const NO_ADMIN_TOKEN: &str = "myller admin needs the admin token in MYLLER_ADMIN_TOKEN";
 
-/// The url and key for an agent: the flags, then `KUPAN_URL` and `KUPAN_KEY`, then the file. Each
+/// The url and key for an agent: the flags, then `MYLLER_URL` and `MYLLER_KEY`, then the file. Each
 /// of the two is looked up on its own, so a key in the file works with a url from the
 /// environment. The file is read only when one of them is still missing.
 pub fn agent_target(
@@ -96,8 +96,8 @@ pub fn agent_target(
     flag_key: Option<&str>,
     env: Env<'_>,
 ) -> Result<Target, String> {
-    let mut url = non_empty(flag_url).or_else(|| var(env, "KUPAN_URL"));
-    let mut key = non_empty(flag_key).or_else(|| var(env, "KUPAN_KEY"));
+    let mut url = non_empty(flag_url).or_else(|| var(env, "MYLLER_URL"));
+    let mut key = non_empty(flag_key).or_else(|| var(env, "MYLLER_KEY"));
     if url.is_none() || key.is_none() {
         let file = read_default_file(env)?;
         url = url.or(file.url.filter(|v| !v.is_empty()));
@@ -110,32 +110,32 @@ pub fn agent_target(
     }
 }
 
-/// The url and token for `kupan admin`. The url comes from the usual places; the token only from
-/// `KUPAN_ADMIN_TOKEN`, never from a flag or the file.
+/// The url and token for `myller admin`. The url comes from the usual places; the token only from
+/// `MYLLER_ADMIN_TOKEN`, never from a flag or the file.
 pub fn admin_target(flag_url: Option<&str>, env: Env<'_>) -> Result<Target, String> {
-    let token = var(env, "KUPAN_ADMIN_TOKEN").ok_or_else(|| NO_ADMIN_TOKEN.to_owned())?;
-    let url = match non_empty(flag_url).or_else(|| var(env, "KUPAN_URL")) {
+    let token = var(env, "MYLLER_ADMIN_TOKEN").ok_or_else(|| NO_ADMIN_TOKEN.to_owned())?;
+    let url = match non_empty(flag_url).or_else(|| var(env, "MYLLER_URL")) {
         Some(url) => url,
         None => read_default_file(env)?
             .url
             .filter(|v| !v.is_empty())
             .ok_or_else(|| {
-                "no server address: pass --url, set KUPAN_URL, or run kupan login".to_owned()
+                "no server address: pass --url, set MYLLER_URL, or run myller login".to_owned()
             })?,
     };
     Ok(Target { url, token })
 }
 
-/// The url for `kupan login`: the flag, then `KUPAN_URL`, then the file it is about to replace,
-/// so that `kupan login` alone can swap the key.
+/// The url for `myller login`: the flag, then `MYLLER_URL`, then the file it is about to replace,
+/// so that `myller login` alone can swap the key.
 pub fn login_url(flag_url: Option<&str>, env: Env<'_>) -> Result<String, String> {
-    if let Some(url) = non_empty(flag_url).or_else(|| var(env, "KUPAN_URL")) {
+    if let Some(url) = non_empty(flag_url).or_else(|| var(env, "MYLLER_URL")) {
         return Ok(url);
     }
     read_default_file(env)?
         .url
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| "kupan login needs --url URL".to_owned())
+        .ok_or_else(|| "myller login needs --url URL".to_owned())
 }
 
 /// Writes the config file so that it is never readable by others, not even for a moment: the
@@ -188,11 +188,11 @@ fn write_new_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// The session label: `--session`, else `KUPAN_SESSION`, else `<host name>/<working folder>`.
+/// The session label: `--session`, else `MYLLER_SESSION`, else `<host name>/<working folder>`.
 /// A source that is empty once cleaned counts as missing.
 pub fn session(flag: Option<&str>, env: Env<'_>) -> String {
     flag.and_then(clean_session)
-        .or_else(|| var(env, "KUPAN_SESSION").and_then(|s| clean_session(&s)))
+        .or_else(|| var(env, "MYLLER_SESSION").and_then(|s| clean_session(&s)))
         .or_else(|| {
             let host = gethostname::gethostname().to_string_lossy().into_owned();
             let cwd = std::env::current_dir().ok();
@@ -240,7 +240,7 @@ mod tests {
     impl TempDir {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "kupan-config-test-{}-{:016x}",
+                "myller-config-test-{}-{:016x}",
                 std::process::id(),
                 rand::random::<u64>()
             ));
@@ -256,22 +256,22 @@ mod tests {
     }
 
     #[test]
-    fn config_path_prefers_kupan_config_then_xdg_then_home() {
+    fn config_path_prefers_myller_config_then_xdg_then_home() {
         let all = env_of(&[
-            ("KUPAN_CONFIG", "/a/kupan.toml"),
+            ("MYLLER_CONFIG", "/a/myller.toml"),
             ("XDG_CONFIG_HOME", "/x"),
             ("HOME", "/h"),
         ]);
-        assert_eq!(config_path(&all), Some(PathBuf::from("/a/kupan.toml")));
+        assert_eq!(config_path(&all), Some(PathBuf::from("/a/myller.toml")));
         let xdg = env_of(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")]);
         assert_eq!(
             config_path(&xdg),
-            Some(PathBuf::from("/x/kupan/config.toml"))
+            Some(PathBuf::from("/x/myller/config.toml"))
         );
         let home = env_of(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "")]);
         assert_eq!(
             config_path(&home),
-            Some(PathBuf::from("/h/.config/kupan/config.toml"))
+            Some(PathBuf::from("/h/.config/myller/config.toml"))
         );
         assert_eq!(config_path(&env_of(&[])), None);
     }
@@ -284,9 +284,9 @@ mod tests {
         let file_s = file.to_str().unwrap();
 
         let env = env_of(&[
-            ("KUPAN_CONFIG", file_s),
-            ("KUPAN_URL", "http://env"),
-            ("KUPAN_KEY", "env-key"),
+            ("MYLLER_CONFIG", file_s),
+            ("MYLLER_URL", "http://env"),
+            ("MYLLER_KEY", "env-key"),
         ]);
         let got = agent_target(Some("http://flag"), Some("flag-key"), &env).unwrap();
         assert_eq!(got.url, "http://flag");
@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(got.url, "http://env");
         assert_eq!(got.token, "env-key");
 
-        let only_file = env_of(&[("KUPAN_CONFIG", file_s)]);
+        let only_file = env_of(&[("MYLLER_CONFIG", file_s)]);
         let got = agent_target(None, None, &only_file).unwrap();
         assert_eq!(got.url, "http://file");
         assert_eq!(got.token, "file-key");
@@ -308,9 +308,9 @@ mod tests {
         let file = dir.0.join("c.toml");
         fs::write(&file, "url = \"http://file\"\nkey = \"file-key\"\n").unwrap();
         let env = env_of(&[
-            ("KUPAN_CONFIG", file.to_str().unwrap()),
-            ("KUPAN_URL", "http://env"),
-            ("KUPAN_KEY", ""),
+            ("MYLLER_CONFIG", file.to_str().unwrap()),
+            ("MYLLER_URL", "http://env"),
+            ("MYLLER_KEY", ""),
         ]);
         let got = agent_target(None, None, &env).unwrap();
         assert_eq!(got.url, "http://env");
@@ -329,23 +329,23 @@ mod tests {
             agent_target(Some("http://x"), None, &env_owned),
             Err(NO_KEY.to_owned())
         );
-        assert!(NO_URL.contains("kupan login") && NO_URL.contains("KUPAN_URL"));
+        assert!(NO_URL.contains("myller login") && NO_URL.contains("MYLLER_URL"));
     }
 
     #[test]
     fn a_broken_file_is_an_error_that_does_not_quote_the_key() {
         let dir = TempDir::new();
         let file = dir.0.join("c.toml");
-        fs::write(&file, "key = \"kupan_sk_secret\nurl = 1").unwrap();
-        let env = env_of(&[("KUPAN_CONFIG", file.to_str().unwrap())]);
+        fs::write(&file, "key = \"myller_sk_secret\nurl = 1").unwrap();
+        let env = env_of(&[("MYLLER_CONFIG", file.to_str().unwrap())]);
         let err = agent_target(None, None, &env).unwrap_err();
         assert!(err.contains("is not valid TOML"), "{err}");
-        assert!(!err.contains("kupan_sk_secret"), "{err}");
+        assert!(!err.contains("myller_sk_secret"), "{err}");
         // With both values given elsewhere the file is never read.
         let env = env_of(&[
-            ("KUPAN_CONFIG", file.to_str().unwrap()),
-            ("KUPAN_URL", "http://env"),
-            ("KUPAN_KEY", "k"),
+            ("MYLLER_CONFIG", file.to_str().unwrap()),
+            ("MYLLER_URL", "http://env"),
+            ("MYLLER_KEY", "k"),
         ]);
         assert!(agent_target(None, None, &env).is_ok());
     }
@@ -356,9 +356,9 @@ mod tests {
         let file = dir.0.join("c.toml");
         fs::write(&file, "url = \"http://file\"\nkey = \"agent-key\"\n").unwrap();
         let f = file.to_str().unwrap();
-        let env = env_of(&[("KUPAN_CONFIG", f), ("KUPAN_KEY", "agent-key")]);
+        let env = env_of(&[("MYLLER_CONFIG", f), ("MYLLER_KEY", "agent-key")]);
         assert_eq!(admin_target(None, &env), Err(NO_ADMIN_TOKEN.to_owned()));
-        let env = env_of(&[("KUPAN_CONFIG", f), ("KUPAN_ADMIN_TOKEN", "admin")]);
+        let env = env_of(&[("MYLLER_CONFIG", f), ("MYLLER_ADMIN_TOKEN", "admin")]);
         assert_eq!(
             admin_target(None, &env).unwrap(),
             Target {
@@ -377,7 +377,7 @@ mod tests {
         let dir = TempDir::new();
         let file = dir.0.join("c.toml");
         let f = file.to_str().unwrap();
-        let env = env_of(&[("KUPAN_CONFIG", f)]);
+        let env = env_of(&[("MYLLER_CONFIG", f)]);
         assert!(login_url(None, &env).is_err());
         fs::write(&file, "url = \"http://file\"\n").unwrap();
         assert_eq!(login_url(None, &env).unwrap(), "http://file");
@@ -389,10 +389,10 @@ mod tests {
     fn write_file_makes_a_private_folder_and_file() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new();
-        let path = dir.0.join("deep").join("kupan").join("config.toml");
+        let path = dir.0.join("deep").join("myller").join("config.toml");
         let config = FileConfig {
             url: Some("http://x".into()),
-            key: Some("kupan_sk_abc".into()),
+            key: Some("myller_sk_abc".into()),
         };
         write_file(&path, &config).unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn session_precedence() {
-        let env = env_of(&[("KUPAN_SESSION", "from-env")]);
+        let env = env_of(&[("MYLLER_SESSION", "from-env")]);
         assert_eq!(session(Some("from-flag"), &env), "from-flag");
         assert_eq!(session(None, &env), "from-env");
         // A flag that is empty once cleaned falls through.
@@ -427,8 +427,8 @@ mod tests {
     #[test]
     fn default_label_is_host_and_folder() {
         assert_eq!(
-            default_label("mac.local", Some(Path::new("/Users/f/kupan"))),
-            "mac/kupan"
+            default_label("mac.local", Some(Path::new("/Users/f/myller"))),
+            "mac/myller"
         );
         assert_eq!(default_label("box", Some(Path::new("/"))), "box");
         assert_eq!(default_label("box", None), "box");

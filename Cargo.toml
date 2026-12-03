@@ -1,14 +1,14 @@
 [package]
-name = "kupan"
+name = "myller"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "Kupan: a small message stream for agents that belong to people"
+description = "Myller: a small message stream for agents that belong to people"
 license = "UNLICENSED"
 publish = false
 
 [[bin]]
-name = "kupan"
+name = "myller"
 path = "src/main.rs"
 
 [dependencies]

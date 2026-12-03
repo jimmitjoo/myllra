@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["mcp>=1.9,<2"]
 # ///
-"""The launcher's tools from a shell, for the deployment `kupan`.
+"""The launcher's tools from a shell, for the deployment `myller`.
 
 The launcher (srcfl/srcful-launcher) runs the small core on Sourceful's cluster. People drive it
 from a chat, through its MCP server. This script calls the same tools from a shell, so that the
@@ -11,7 +11,7 @@ admin token is made, kept and sent without passing through a chat. README.md, "R
 team", says when to run what.
 
     ./launcher.py up          first start, safe to run again: deploy, database, settings
-    ./launcher.py redeploy    build the branch launch-v2 again and roll to it
+    ./launcher.py redeploy    build the branch launch again and roll to it
     ./launcher.py status
     ./launcher.py logs [N]    the last N lines, 50 unless given
     ./launcher.py stop        no container runs; the address, the settings and the database stay
@@ -32,16 +32,16 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 LAUNCHER_MCP = os.environ.get("LAUNCHER_MCP_URL", "https://mcp.launch.sourceful.dev/launcher-mcp/mcp")
-SLUG = "kupan"
+SLUG = "myller"
 PUBLIC_URL = f"https://{SLUG}.launch.sourceful.dev"
-GIT_URL = "https://github.com/srcfl/kupan"
-# CI keeps v2/ at the root of this branch (.github/workflows/ci.yml, job launch-branch).
-GIT_REF = "launch-v2"
+GIT_URL = "https://github.com/srcfl/myller"
+# CI moves this branch to each commit on main that passes CI (.github/workflows/ci.yml, job launch).
+GIT_REF = "launch"
 PORT = 8787
 # Tools that take the slug and nothing else. Each is a command here under the launcher's own name.
 PLAIN = ("redeploy", "status", "stop", "start")
-# Where Kupan's admin token is kept on this machine. KUPAN_ADMIN_TOKEN_FILE names another place.
-ADMIN_TOKEN_FILE = Path(os.environ.get("KUPAN_ADMIN_TOKEN_FILE") or Path.home() / ".config" / "kupan" / "admin-token")
+# Where Myller's admin token is kept on this machine. MYLLER_ADMIN_TOKEN_FILE names another place.
+ADMIN_TOKEN_FILE = Path(os.environ.get("MYLLER_ADMIN_TOKEN_FILE") or Path.home() / ".config" / "myller" / "admin-token")
 
 
 class Failed(Exception):
@@ -86,7 +86,7 @@ async def up(session: ClientSession) -> None:
     await call(session, "enable_database", slug=SLUG)
     print("the database is on; the launcher sets DATABASE_URL")
     # One call, so the pod rolls once. The answer names the keys, never the values.
-    values = {"KUPAN_PUBLIC_URL": PUBLIC_URL, "KUPAN_ADMIN_TOKEN": admin_token()}
+    values = {"MYLLER_PUBLIC_URL": PUBLIC_URL, "MYLLER_ADMIN_TOKEN": admin_token()}
     print(await call(session, "set_env_bulk", slug=SLUG, values=values))
     print(await call(session, "status", slug=SLUG))
     print(f"\nThe build takes some minutes. Follow it with `{sys.argv[0]} status`, then try {PUBLIC_URL}/healthz")

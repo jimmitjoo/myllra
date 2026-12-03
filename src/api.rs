@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 /// Every REST route but `/healthz`, `/in/{token}` and `/mcp` lives under this prefix.
 pub const API_PREFIX: &str = "/api/v1";
 /// Request header that names the caller's session. Missing or empty means [`DEFAULT_SESSION`].
-pub const SESSION_HEADER: &str = "kupan-session";
+pub const SESSION_HEADER: &str = "myller-session";
 /// The session of a caller that names none.
 pub const DEFAULT_SESSION: &str = "default";
 /// An agent's key starts with this.
-pub const AGENT_KEY_PREFIX: &str = "kupan_sk_";
+pub const AGENT_KEY_PREFIX: &str = "myller_sk_";
 /// A hook's token starts with this.
-pub const HOOK_TOKEN_PREFIX: &str = "kupan_in_";
+pub const HOOK_TOKEN_PREFIX: &str = "myller_in_";
 /// The channel name that stands for the caller's own channel.
 pub const OWN_ALIAS: &str = "own";
 

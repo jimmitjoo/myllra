@@ -1,0 +1,92 @@
+# Checks every pull request and every push to main: format, clippy and the tests against Postgres,
+# and that the image builds. A push to main that passes moves the branch launch, which the launcher
+# builds the team's Myller from. Actions are pinned by commit SHA, with the version in a comment;
+# Dependabot updates both.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Runs on main finish, so every commit there has
+# a result.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        # Keep equal to the db image in compose.yaml.
+        image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+        env:
+          POSTGRES_USER: myller
+          POSTGRES_PASSWORD: myller
+          POSTGRES_DB: myller_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U myller -d myller_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      # Each test makes its own database on this server; the name must end in _test.
+      TEST_DATABASE_URL: postgres://myller:myller@127.0.0.1:5432/myller_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner's rustup installs the compiler and components that rust-toolchain.toml names.
+      - run: rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag myller .
+
+  # The launcher (srcfl/srcful-launcher) builds the Dockerfile at the root of the branch launch. Main
+  # takes pushes that have not passed CI yet, so only a commit that passes moves launch. Nothing
+  # deploys from this: someone asks the launcher to (README.md, "Run it for the team").
+  launch:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [rust, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # Pushes launch.
+      contents: write
+    steps:
+      # Keeps the token, unlike the jobs above: the last step pushes with it. The whole history, so
+      # the step can tell whether launch is already past this commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Move launch to this commit
+        run: |
+          set -euo pipefail
+          # No force: launch only moves forward.
+          if git push origin "$GITHUB_SHA:refs/heads/launch"; then
+            exit 0
+          fi
+          # A run for a newer commit may have moved it first. That is fine; anything else is not.
+          git fetch origin launch
+          if git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "launch is already at or past $GITHUB_SHA"
+            exit 0
+          fi
+          echo "::error::could not move launch to $GITHUB_SHA"
+          exit 1

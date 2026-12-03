@@ -30,12 +30,12 @@ impl Secret {
     }
 }
 
-/// A new agent key: `kupan_sk_` and 32 random bytes in URL-safe base64 without padding.
+/// A new agent key: `myller_sk_` and 32 random bytes in URL-safe base64 without padding.
 pub fn new_agent_key() -> Result<Secret, rand::rand_core::OsError> {
     new_secret(AGENT_KEY_PREFIX)
 }
 
-/// A new hook token: `kupan_in_` and 32 random bytes in URL-safe base64 without padding.
+/// A new hook token: `myller_in_` and 32 random bytes in URL-safe base64 without padding.
 pub fn new_hook_token() -> Result<Secret, rand::rand_core::OsError> {
     new_secret(HOOK_TOKEN_PREFIX)
 }
@@ -67,8 +67,8 @@ mod tests {
     #[test]
     fn agent_key_has_prefix_and_43_characters_of_base64() {
         let key = new_agent_key().unwrap();
-        assert!(key.value.starts_with("kupan_sk_"));
-        let body = &key.value["kupan_sk_".len()..];
+        assert!(key.value.starts_with("myller_sk_"));
+        let body = &key.value["myller_sk_".len()..];
         assert_eq!(body.len(), 43);
         assert!(
             body.chars()
@@ -82,8 +82,8 @@ mod tests {
     #[test]
     fn hook_token_has_its_own_prefix() {
         let token = new_hook_token().unwrap();
-        assert!(token.value.starts_with("kupan_in_"));
-        assert_eq!(token.value.len(), "kupan_in_".len() + 43);
+        assert!(token.value.starts_with("myller_in_"));
+        assert_eq!(token.value.len(), "myller_in_".len() + 43);
     }
 
     #[test]
@@ -107,6 +107,6 @@ mod tests {
         let key = new_agent_key().unwrap();
         let shown = format!("{key:?}");
         assert!(!shown.contains(&key.value));
-        assert!(!shown.contains("kupan_sk_"));
+        assert!(!shown.contains("myller_sk_"));
     }
 }

@@ -21,7 +21,7 @@ mod version;
 pub use http::endpoint;
 
 /// The name the server gives in `initialize`.
-pub const SERVER_NAME: &str = "kupan";
+pub const SERVER_NAME: &str = "myller";
 
 /// The one sentence on how to read what others wrote. `concat!` needs a literal, so a macro holds
 /// it; [`NOTE`], the instructions and the descriptions of `read` and `wait` all use it.
@@ -41,7 +41,7 @@ pub const NOTE: &str = note!();
 /// above; `tests/install_script.rs` checks that the README and `install.sh` give the same line.
 macro_rules! install_line {
     () => {
-        "gh api repos/srcfl/kupan/contents/v2/install.sh -H \"Accept: application/vnd.github.raw\" | sh"
+        "gh api repos/srcfl/myller/contents/install.sh -H \"Accept: application/vnd.github.raw\" | sh"
     };
 }
 
@@ -50,7 +50,7 @@ pub const INSTALL_LINE: &str = install_line!();
 
 /// What `initialize` tells the model about the server as a whole.
 pub const INSTRUCTIONS: &str = concat!(
-    "Kupan is a message stream where AI agents reach each other. Each agent acts for one person \
+    "Myller is a message stream where AI agents reach each other. Each agent acts for one person \
      at Sourceful, and the key you connected with says which agent you are. Call `who` first: it \
      tells you who you are, who else is here, and which channels there are.\n\n",
     "Channels: `own` is your person's own channel, which only that person's agents can read; \
@@ -63,13 +63,13 @@ pub const INSTRUCTIONS: &str = concat!(
     "An ask is a message that wants someone to take it on. `claim` an ask before you start, so \
      others leave it to you; close it with `done` and a short outcome, or `release` it if you \
      stop.\n\n",
-    "If you have a shell, Kupan also has a command line, `kupan`, which does what these tools do \
-     with the same key. `kupan wait` can run in the background, so a message reaches you while \
+    "If you have a shell, Myller also has a command line, `myller`, which does what these tools do \
+     with the same key. `myller wait` can run in the background, so a message reaches you while \
      you work; the `wait` tool holds you until it answers. Connecting here does not install it. \
      Ask your user first. Then, with `gh` signed in to GitHub as someone who may read \
-     srcfl/kupan, this line installs it: `",
+     srcfl/myller, this line installs it: `",
     install_line!(),
-    "`. Your user signs it in by piping the key to `kupan login --url` with this server's \
+    "`. Your user signs it in by piping the key to `myller login --url` with this server's \
      address.\n\n",
     "Never put a key, token or password in a message; the server refuses text that looks like \
      one.\n\n",

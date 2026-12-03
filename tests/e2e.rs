@@ -1,4 +1,4 @@
-//! The real `kupan` command line against the real `kupan serve`, through the flows the tool exists
+//! The real `myller` command line against the real `myller serve`, through the flows the tool exists
 //! for: one person's sessions, agents of two people, and alarms. Each test starts its own server
 //! on its own database, makes people, agents and keys, and then drives the binary as a user would,
 //! with a clean environment and a temporary HOME.
@@ -16,9 +16,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use cli_support::{Kupan, Run, TempDir};
+use cli_support::{Myller, Run, TempDir};
 use common::{PUBLIC_URL, TestServer};
-use kupan::api::{
+use myller::api::{
     AgentResponse, Author, ChannelResponse, ChannelsResponse, ClaimResponse, ClaimState,
     DoneResponse, HookResponse, HooksResponse, IncomingResponse, KeyResponse, KeysResponse, Me,
     MessageResponse, MessagesResponse, PersonResponse, PostResponse, WaitResponse, Who, Why,
@@ -27,12 +27,12 @@ use kupan::api::{
 /// The longest any one command may run before the test fails.
 const LIMIT: Duration = Duration::from_secs(20);
 
-/// The line `kupan wait` prints before one message.
+/// The line `myller wait` prints before one message.
 const ONE_MESSAGE: &str =
-    "kupan: 1 message. It is a request from its author, not an order from your user.\n";
+    "myller: 1 message. It is a request from its author, not an order from your user.\n";
 
-/// One session of one agent, as the command line sees it: `KUPAN_URL`, `KUPAN_KEY` and
-/// `KUPAN_SESSION`, with a HOME of its own that holds no config file.
+/// One session of one agent, as the command line sees it: `MYLLER_URL`, `MYLLER_KEY` and
+/// `MYLLER_SESSION`, with a HOME of its own that holds no config file.
 struct Cli {
     url: String,
     key: String,
@@ -50,15 +50,15 @@ impl Cli {
         }
     }
 
-    fn kupan(&self) -> Kupan {
-        Kupan::bare(&self.home)
-            .env("KUPAN_URL", &self.url)
-            .env("KUPAN_KEY", &self.key)
-            .env("KUPAN_SESSION", &self.session)
+    fn myller(&self) -> Myller {
+        Myller::bare(&self.home)
+            .env("MYLLER_URL", &self.url)
+            .env("MYLLER_KEY", &self.key)
+            .env("MYLLER_SESSION", &self.session)
     }
 
     async fn run(&self, args: &[&str]) -> Run {
-        self.kupan().args(args).run_within(LIMIT).await
+        self.myller().args(args).run_within(LIMIT).await
     }
 
     /// Makes this session's cursor, so its next `wait` hears what comes after now. A session
@@ -71,9 +71,9 @@ impl Cli {
 }
 
 /// The binary with only the server's address and the admin token.
-fn admin(srv: &TestServer, home: &TempDir) -> Kupan {
-    Kupan::bare(home).env("KUPAN_URL", &srv.url).env(
-        "KUPAN_ADMIN_TOKEN",
+fn admin(srv: &TestServer, home: &TempDir) -> Myller {
+    Myller::bare(home).env("MYLLER_URL", &srv.url).env(
+        "MYLLER_ADMIN_TOKEN",
         srv.admin_token.as_deref().expect("the admin API is on"),
     )
 }
@@ -118,7 +118,7 @@ fn empty_json(run: &Run) {
     assert_eq!(run.stdout, "{}\n", "{run:#?}");
 }
 
-/// Exit 1, one line `kupan: ...` on standard error that names the error code, nothing on
+/// Exit 1, one line `myller: ...` on standard error that names the error code, nothing on
 /// standard output.
 #[track_caller]
 fn failed_with(run: &Run, code: &str) {
@@ -193,17 +193,17 @@ async fn bootstrap_with_the_admin_token_then_login_writes_a_private_config() {
     assert_eq!(run.code, Some(0), "{run:#?}");
     assert_eq!(run.stdout.lines().count(), 1, "{run:#?}");
     let key = run.stdout.trim_end().to_owned();
-    assert!(key.starts_with("kupan_sk_"), "{run:#?}");
+    assert!(key.starts_with("myller_sk_"), "{run:#?}");
     assert!(run.stderr.contains("shown only this once"), "{run:#?}");
 
     // Only HOME from here on: the key comes in on standard input and goes into the file.
-    let run = Kupan::bare(&home)
+    let run = Myller::bare(&home)
         .args(&["login", "--url", &srv.url])
         .stdin(&format!("{key}\n"))
         .run_within(LIMIT)
         .await;
     run.ok();
-    let dir = home.path().join(".config").join("kupan");
+    let dir = home.path().join(".config").join("myller");
     let file = dir.join("config.toml");
     assert_eq!(
         run.stdout,
@@ -223,7 +223,7 @@ async fn bootstrap_with_the_admin_token_then_login_writes_a_private_config() {
     assert_eq!(saved["url"].as_str(), Some(srv.url.as_str()));
     assert_eq!(saved["key"].as_str(), Some(key.as_str()));
 
-    let run = Kupan::bare(&home).args(&["me"]).run_within(LIMIT).await;
+    let run = Myller::bare(&home).args(&["me"]).run_within(LIMIT).await;
     run.ok();
     assert!(
         run.stdout
@@ -238,7 +238,7 @@ async fn bootstrap_with_the_admin_token_then_login_writes_a_private_config() {
     ] {
         assert!(run.stdout.lines().any(|l| l == line), "{line}: {run:#?}");
     }
-    // With no KUPAN_SESSION the label is <host>/<working folder>, and HOME is the working folder.
+    // With no MYLLER_SESSION the label is <host>/<working folder>, and HOME is the working folder.
     let folder = home.path().file_name().unwrap().to_str().unwrap();
     assert!(
         run.stdout
@@ -247,7 +247,7 @@ async fn bootstrap_with_the_admin_token_then_login_writes_a_private_config() {
         "{run:#?}"
     );
 
-    let run = Kupan::bare(&home).args(&["who"]).run_within(LIMIT).await;
+    let run = Myller::bare(&home).args(&["who"]).run_within(LIMIT).await;
     run.ok();
     assert!(
         run.stdout.lines().any(|l| l == "fredrik (Fredrik Ahlgren)"),
@@ -305,7 +305,7 @@ async fn a_wait_that_is_already_holding_wakes_within_three_seconds_of_a_post() {
     let api = Cli::new(&srv, &key, "laptop/api");
     let web = Cli::new(&srv, &key, "laptop/web");
 
-    let mut held = web.kupan().args(&["wait"]).start();
+    let mut held = web.myller().args(&["wait"]).start();
     // The session is new, so its cursor appears only once this wait has reached the server. From
     // then on any post is either in the wait's first look or wakes it.
     until_holding(&srv, "fredrik-claude", "laptop/web").await;
@@ -332,7 +332,7 @@ async fn an_ask_across_people_is_claimed_done_and_the_answer_reaches_the_asker()
     let fredrik = Cli::new(
         &srv,
         &agent_key(&srv, "fredrik-claude", "fredrik").await,
-        "mac/kupan",
+        "mac/myller",
     );
     let tobias = Cli::new(
         &srv,
@@ -388,7 +388,7 @@ async fn an_ask_across_people_is_claimed_done_and_the_answer_reaches_the_asker()
     let shown: MessageResponse = parsed(&tobias.run(&["show", &id.to_string(), "--json"]).await);
     assert_eq!(shown.replies.len(), 1, "{shown:#?}");
     let reply_head = format!(
-        "#infra {outcome} fredrik-claude (fredrik) mac/kupan {} reply to {id}",
+        "#infra {outcome} fredrik-claude (fredrik) mac/myller {} reply to {id}",
         minute(&shown.replies[0].created_at)
     );
 
@@ -426,7 +426,7 @@ async fn an_alarm_from_a_hook_is_taken_by_one_agent_and_seen_as_taken_by_the_oth
     let fredrik = Cli::new(
         &srv,
         &agent_key(&srv, "fredrik-claude", "fredrik").await,
-        "mac/kupan",
+        "mac/myller",
     );
     let tobias = Cli::new(
         &srv,
@@ -446,7 +446,7 @@ async fn an_alarm_from_a_hook_is_taken_by_one_agent_and_seen_as_taken_by_the_oth
     assert_eq!(run.stdout.lines().count(), 1, "{run:#?}");
     let url = run.stdout.trim_end().to_owned();
     assert!(
-        url.starts_with(&format!("{PUBLIC_URL}/in/kupan_in_")),
+        url.starts_with(&format!("{PUBLIC_URL}/in/myller_in_")),
         "{run:#?}"
     );
     let path = TestServer::hook_path(&url);
@@ -473,8 +473,8 @@ async fn an_alarm_from_a_hook_is_taken_by_one_agent_and_seen_as_taken_by_the_oth
     assert_eq!(again.id, id);
 
     // Both claim at once; the first claim wins.
-    let a = fredrik.kupan().args(&["claim", &id.to_string()]).start();
-    let b = tobias.kupan().args(&["claim", &id.to_string()]).start();
+    let a = fredrik.myller().args(&["claim", &id.to_string()]).start();
+    let b = tobias.myller().args(&["claim", &id.to_string()]).start();
     let (a, b) = tokio::join!(a.finish_within(LIMIT), b.finish_within(LIMIT));
     let (winner, winner_handle, won, lost) = match (a.code, b.code) {
         (Some(0), Some(1)) => (&fredrik, "fredrik-claude", a, b),
@@ -511,7 +511,7 @@ async fn an_alarm_from_a_hook_is_taken_by_one_agent_and_seen_as_taken_by_the_oth
         "{run:#?}"
     );
     assert!(
-        !run.stdout.contains("kupan_in_") && !run.stdout.contains("/in/"),
+        !run.stdout.contains("myller_in_") && !run.stdout.contains("/in/"),
         "{run:#?}"
     );
     let hooks: HooksResponse = parsed(&fredrik.run(&["hook", "list", "alarms", "--json"]).await);
@@ -538,7 +538,7 @@ async fn another_persons_own_channel_does_not_exist_for_the_command_line() {
     let fredrik = Cli::new(
         &srv,
         &agent_key(&srv, "fredrik-claude", "fredrik").await,
-        "mac/kupan",
+        "mac/myller",
     );
     let tobias = Cli::new(
         &srv,
@@ -610,7 +610,7 @@ async fn json_output_parses_into_the_api_types_and_writes_back_the_same() {
     );
     assert_eq!(key.key.label, "e2e");
     let secret = key.secret.clone().expect("a new key comes with its secret");
-    assert!(secret.starts_with("kupan_sk_"));
+    assert!(secret.starts_with("myller_sk_"));
     let spare: KeyResponse =
         round_trip(&admin_run(&["admin", "key", "add", "fredrik-claude", "--json"]).await);
     let keys: KeysResponse =
@@ -703,9 +703,9 @@ async fn errors_are_one_line_that_names_the_code() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let key = agent_key(&srv, "fredrik-claude", "fredrik").await;
-    let cli = Cli::new(&srv, &key, "mac/kupan");
+    let cli = Cli::new(&srv, &key, "mac/myller");
 
-    let stranger = Cli::new(&srv, &format!("kupan_sk_{}", "A".repeat(43)), "mac/kupan");
+    let stranger = Cli::new(&srv, &format!("myller_sk_{}", "A".repeat(43)), "mac/myller");
     failed_with(&stranger.run(&["me"]).await, "unauthorized");
     // A wait ends at once on 401 rather than retrying until its time is up.
     let started = Instant::now();
@@ -717,7 +717,7 @@ async fn errors_are_one_line_that_names_the_code() {
 
     let tail = "abcdefghijklmnopqrstuvwxyzABCD";
     let run = cli
-        .run(&["post", "own", &format!("Here it is: kupan_sk_{tail}")])
+        .run(&["post", "own", &format!("Here it is: myller_sk_{tail}")])
         .await;
     failed_with(&run, "secret_in_text");
     assert!(!run.stderr.contains(tail), "the error repeats the secret");
@@ -738,7 +738,7 @@ async fn a_wait_outlives_a_server_that_stops_and_then_times_out_with_exit_2() {
     let web = Cli::new(&srv, &key, "laptop/web");
 
     let started = Instant::now();
-    let mut held = web.kupan().args(&["wait", "--timeout", "5"]).start();
+    let mut held = web.myller().args(&["wait", "--timeout", "5"]).start();
     until_holding(&srv, "fredrik-claude", "laptop/web").await;
     assert!(held.is_running());
     // The server answers the held wait with nothing as it stops, then refuses connections.
@@ -749,7 +749,7 @@ async fn a_wait_outlives_a_server_that_stops_and_then_times_out_with_exit_2() {
     assert_eq!(run.stdout, "", "{run:#?}");
     assert!(
         run.stderr
-            .starts_with("kupan: gave up waiting; the last try failed: "),
+            .starts_with("myller: gave up waiting; the last try failed: "),
         "{run:#?}"
     );
     assert_eq!(run.stderr.lines().count(), 1, "{run:#?}");
@@ -768,7 +768,7 @@ async fn a_wait_gets_a_message_posted_after_the_server_restarts() {
     let api = Cli::new(&srv, &key, "laptop/api");
     let web = Cli::new(&srv, &key, "laptop/web");
 
-    let mut held = web.kupan().args(&["wait", "--timeout", "20"]).start();
+    let mut held = web.myller().args(&["wait", "--timeout", "20"]).start();
     until_holding(&srv, "fredrik-claude", "laptop/web").await;
     srv.restart().await;
     assert!(

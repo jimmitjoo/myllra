@@ -1,4 +1,4 @@
-//! `kupan serve`: REST, MCP and incoming hooks over one Postgres database.
+//! `myller serve`: REST, MCP and incoming hooks over one Postgres database.
 //!
 //! SPEC.md, "Code layout", fixes the signatures in this file. The parts:
 //!
@@ -43,7 +43,7 @@ pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 /// The fewest characters the admin token may have.
 pub const MIN_ADMIN_TOKEN_CHARS: usize = 32;
 const DEFAULT_PORT: u16 = 8787;
-/// Connections for requests, unless `KUPAN_DB_POOL` says otherwise. A held `wait` takes none;
+/// Connections for requests, unless `MYLLER_DB_POOL` says otherwise. A held `wait` takes none;
 /// the `LISTEN` has one more of its own, outside this pool.
 pub const DEFAULT_POOL_SIZE: u32 = 10;
 const POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -99,23 +99,23 @@ impl Config {
                 .parse()
                 .with_context(|| format!("PORT is {port:?}; set it to a number from 0 to 65535"))?,
         };
-        let ip: IpAddr = match get("KUPAN_BIND").filter(|v| !v.is_empty()) {
+        let ip: IpAddr = match get("MYLLER_BIND").filter(|v| !v.is_empty()) {
             None => IpAddr::from([0, 0, 0, 0]),
             Some(bind) => bind
                 .parse()
-                .with_context(|| format!("KUPAN_BIND is {bind:?}; set it to an IP address"))?,
+                .with_context(|| format!("MYLLER_BIND is {bind:?}; set it to an IP address"))?,
         };
-        let public_url = get("KUPAN_PUBLIC_URL")
+        let public_url = get("MYLLER_PUBLIC_URL")
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| format!("http://localhost:{port}"))
             .trim_end_matches('/')
             .to_owned();
         // Set but empty counts as not set, so a blank line in an env file switches it off.
-        let admin_token = get("KUPAN_ADMIN_TOKEN").filter(|v| !v.is_empty());
-        let pool_size = match get("KUPAN_DB_POOL").filter(|v| !v.is_empty()) {
+        let admin_token = get("MYLLER_ADMIN_TOKEN").filter(|v| !v.is_empty());
+        let pool_size = match get("MYLLER_DB_POOL").filter(|v| !v.is_empty()) {
             None => None,
             Some(size) => Some(size.parse().with_context(|| {
-                format!("KUPAN_DB_POOL is {size:?}; set it to a whole number of connections")
+                format!("MYLLER_DB_POOL is {size:?}; set it to a whole number of connections")
             })?),
         };
         let config = Self {
@@ -132,13 +132,13 @@ impl Config {
     /// The rules a config must meet before the server starts.
     pub fn check(&self) -> anyhow::Result<()> {
         if self.pool_size == Some(0) {
-            bail!("KUPAN_DB_POOL is 0; the server needs at least 1 database connection");
+            bail!("MYLLER_DB_POOL is 0; the server needs at least 1 database connection");
         }
         if let Some(token) = &self.admin_token
             && token.chars().count() < MIN_ADMIN_TOKEN_CHARS
         {
             bail!(
-                "KUPAN_ADMIN_TOKEN has fewer than {MIN_ADMIN_TOKEN_CHARS} characters; \
+                "MYLLER_ADMIN_TOKEN has fewer than {MIN_ADMIN_TOKEN_CHARS} characters; \
                  use a longer one, such as from `openssl rand -base64 32`"
             );
         }
@@ -249,7 +249,7 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
     })
 }
 
-/// `kupan serve`: `start` with the config from the environment, then run until SIGINT or SIGTERM.
+/// `myller serve`: `start` with the config from the environment, then run until SIGINT or SIGTERM.
 pub async fn serve() -> anyhow::Result<()> {
     init_logging(std::env::var("LOG_LEVEL").ok().as_deref())?;
     let config = Config::from_env()?;
@@ -262,7 +262,7 @@ pub async fn serve() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `kupan migrate`: run the migrations against `DATABASE_URL` and exit.
+/// `myller migrate`: run the migrations against `DATABASE_URL` and exit.
 pub async fn migrate() -> anyhow::Result<()> {
     let url = std::env::var("DATABASE_URL")
         .ok()
@@ -288,7 +288,7 @@ fn init_logging(level: Option<&str>) -> anyhow::Result<()> {
     if !matches!(level, "error" | "warn" | "info" | "debug" | "trace") {
         bail!("LOG_LEVEL is {level:?}; set it to error, warn, info, debug or trace");
     }
-    let filter = tracing_subscriber::EnvFilter::new(format!("warn,kupan={level}"));
+    let filter = tracing_subscriber::EnvFilter::new(format!("warn,myller={level}"));
     // Colour only for a person at a terminal: a log file or `docker logs` gets plain lines.
     let colour = std::io::IsTerminal::is_terminal(&std::io::stderr());
     // A second call, as in tests, keeps the first subscriber; that is fine.
@@ -342,10 +342,10 @@ mod tests {
 
     #[test]
     fn pool_size() {
-        let c = config(&[("DATABASE_URL", "x"), ("KUPAN_DB_POOL", "4")]).unwrap();
+        let c = config(&[("DATABASE_URL", "x"), ("MYLLER_DB_POOL", "4")]).unwrap();
         assert_eq!(c.pool_size, Some(4));
-        assert!(config(&[("DATABASE_URL", "x"), ("KUPAN_DB_POOL", "0")]).is_err());
-        assert!(config(&[("DATABASE_URL", "x"), ("KUPAN_DB_POOL", "many")]).is_err());
+        assert!(config(&[("DATABASE_URL", "x"), ("MYLLER_DB_POOL", "0")]).is_err());
+        assert!(config(&[("DATABASE_URL", "x"), ("MYLLER_DB_POOL", "many")]).is_err());
     }
 
     #[test]
@@ -359,31 +359,31 @@ mod tests {
         let c = config(&[
             ("DATABASE_URL", "postgres://x/y"),
             ("PORT", "9000"),
-            ("KUPAN_BIND", "127.0.0.1"),
-            ("KUPAN_PUBLIC_URL", "https://kupan.app/"),
+            ("MYLLER_BIND", "127.0.0.1"),
+            ("MYLLER_PUBLIC_URL", "https://myller.example/"),
         ])
         .unwrap();
         assert_eq!(c.bind, "127.0.0.1:9000".parse().unwrap());
-        assert_eq!(c.public_url, "https://kupan.app");
+        assert_eq!(c.public_url, "https://myller.example");
         assert!(config(&[("DATABASE_URL", "x"), ("PORT", "huge")]).is_err());
-        assert!(config(&[("DATABASE_URL", "x"), ("KUPAN_BIND", "here")]).is_err());
+        assert!(config(&[("DATABASE_URL", "x"), ("MYLLER_BIND", "here")]).is_err());
     }
 
     #[test]
     fn admin_token_must_be_long_enough() {
         let short = "a".repeat(31);
         let long = "a".repeat(32);
-        assert!(config(&[("DATABASE_URL", "x"), ("KUPAN_ADMIN_TOKEN", &short)]).is_err());
-        let c = config(&[("DATABASE_URL", "x"), ("KUPAN_ADMIN_TOKEN", &long)]).unwrap();
+        assert!(config(&[("DATABASE_URL", "x"), ("MYLLER_ADMIN_TOKEN", &short)]).is_err());
+        let c = config(&[("DATABASE_URL", "x"), ("MYLLER_ADMIN_TOKEN", &long)]).unwrap();
         assert_eq!(c.admin_token.as_deref(), Some(long.as_str()));
-        let c = config(&[("DATABASE_URL", "x"), ("KUPAN_ADMIN_TOKEN", "")]).unwrap();
+        let c = config(&[("DATABASE_URL", "x"), ("MYLLER_ADMIN_TOKEN", "")]).unwrap();
         assert_eq!(c.admin_token, None);
     }
 
     #[test]
     fn debug_hides_secrets() {
         let c = Config {
-            database_url: "postgres://hive:topsecret@db:5432/kupan".to_owned(),
+            database_url: "postgres://myller:topsecret@db:5432/myller".to_owned(),
             bind: "127.0.0.1:0".parse().unwrap(),
             admin_token: Some("x".repeat(40)),
             public_url: "http://localhost".to_owned(),
@@ -392,7 +392,7 @@ mod tests {
         let shown = format!("{c:?}");
         assert!(!shown.contains("topsecret"));
         assert!(!shown.contains(&"x".repeat(40)));
-        assert!(shown.contains("postgres://hive:***@db:5432/kupan"));
+        assert!(shown.contains("postgres://myller:***@db:5432/myller"));
     }
 
     #[test]

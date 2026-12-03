@@ -7,10 +7,10 @@ pub const MASK: &str = "[secret removed]";
 
 /// Prefixes of tokens that services hand out. Each counts only when at least
 /// [`MIN_TOKEN_TAIL`] token characters follow it and no letter or digit comes right before it,
-/// so prose that names the format, such as "keys start with kupan_sk_", passes.
+/// so prose that names the format, such as "keys start with myller_sk_", passes.
 const PREFIXES: [&str; 9] = [
-    "kupan_sk_",
-    "kupan_in_",
+    "myller_sk_",
+    "myller_in_",
     "sk-ant-",
     "sk-proj-",
     "ghp_",
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn a_prefix_alone_or_with_a_short_tail_passes() {
         assert_eq!(
-            first_shape("keys start with kupan_sk_ and then 43 chars"),
+            first_shape("keys start with myller_sk_ and then 43 chars"),
             None
         );
         assert_eq!(first_shape("ghp_short"), None);
@@ -179,7 +179,7 @@ mod tests {
     fn a_prefix_inside_a_word_passes() {
         assert_eq!(first_shape(&format!("task-ant-{TAIL}")), None);
         assert_eq!(first_shape(&format!("xghp_{TAIL}")), None);
-        assert!(first_shape(&format!("KEY=kupan_sk_{TAIL}")).is_some());
+        assert!(first_shape(&format!("KEY=myller_sk_{TAIL}")).is_some());
         assert!(first_shape(&format!("\"ghp_{TAIL}\"")).is_some());
     }
 
@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn mask_replaces_every_secret() {
-        let text = format!("a kupan_in_{TAIL} b AKIAIOSFODNN7EXAMPLE c");
+        let text = format!("a myller_in_{TAIL} b AKIAIOSFODNN7EXAMPLE c");
         assert_eq!(mask(&text), "a [secret removed] b [secret removed] c");
     }
 
