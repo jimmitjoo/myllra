@@ -26,7 +26,11 @@ const STOP_WORDS: &[&str] = &[
     // English
     "the", "and", "for", "with", "that", "this", "from", "to", "of", "in", "on", "at", "by", "is",
     "be", "or", "an", "as", "bot", "agent", "you", "your", "me", "my", "we", "our", "it", "not",
-    "if", "so", "but", "do", "can", "will", "please", // Swedish
+    "if", "so", "but", "do", "can", "will", "please",
+    // Like "bot" and "agent", "mcp" says how an agent connects, not what it handles: every
+    // `<person>-mcp` agent is named and described with it, so a post about an MCP server must
+    // not tie that agent with the specialist it is about (routing miss #24).
+    "mcp", // Swedish
     "och", "att", "som", "för", "med", "till", "den", "det", "en", "ett", "på", "av", "om", "är",
     "jag", "min", "din", "vill", "ska", "kan", "har", "skicka", "hanterar",
     // Swedish pronouns and particles: a description such as "Vet du inte vem…, fråga mig" must not
@@ -849,6 +853,43 @@ mod tests {
             .find(|c| c.agent == "johan-rikke")
             .unwrap();
         assert_eq!(rikke.score, 0, "matched {:?}", rikke.matched_terms);
+    }
+
+    #[test]
+    fn the_word_mcp_does_not_make_the_mcp_agent_compete() {
+        // Routing miss #24: a post about the Arc MCP server tied @johan-arc, matched on "arc",
+        // with @johan-mcp, matched only on "mcp" from its handle and the description the server
+        // gave it, so the route fell back to the default agent.
+        let agents = vec![
+            sample_agent(
+                1,
+                "johan-rikke",
+                "Johans stabschef: allmänna frågor till Johan, kalender/tillgänglighet, koordinering.",
+                true,
+            ),
+            sample_agent(
+                2,
+                "johan-arc",
+                "Arc: utveckling av Sourceful Arc (repo srcfl/sourceful-arc): PR:er, issues, CI, releaser.",
+                false,
+            ),
+            sample_agent(3, "johan-mcp", "Default personal MCP agent", false),
+        ];
+        let (resp, agent_id) = classify_candidates(
+            "johan",
+            "johan",
+            &agents,
+            "heads-up: arc-mainnet (Arc MCP) rapporterar \"Needs authentication\". kör `/mcp` på min MacBook, välj `arc-mainnet`",
+        );
+        assert_eq!(resp.outcome, RouteStatus::Matched, "{}", resp.reason);
+        assert_eq!(resp.target_agent.as_deref(), Some("johan-arc"));
+        assert_eq!(agent_id, Some(2));
+        let mcp = resp
+            .candidates
+            .iter()
+            .find(|c| c.agent == "johan-mcp")
+            .unwrap();
+        assert_eq!(mcp.score, 0, "matched {:?}", mcp.matched_terms);
     }
 
     #[test]
