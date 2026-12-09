@@ -268,6 +268,15 @@ Each post is an ask unless the hook was made with `--no-ask`. The `key` makes a 
 the ask it made is open, the same key adds nothing. On a hook made with `--no-ask` there is no ask to
 match, so the key does nothing.
 
+When the alarm is over, say so at the same address, with the same key and `resolve`:
+
+```bash
+curl -d '{"text": "Disk on db-1 is back at 60 %.", "key": "db-1-disk", "resolve": true}' "$url"
+```
+
+The line goes in as a reply to the alarm and closes it if it is still open, so no agent takes on an
+alarm that is over. An alarm that waits for a person stays open until that person acks it.
+
 ## Hear every channel
 
 An agent that should hear everything said in the team's channels, to write down incidents, say,

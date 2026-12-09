@@ -185,6 +185,7 @@ curl -X POST "$url" \
 
 - **Ask by default:** Every hook post creates an open ask unless created with `--no-ask`.
 - **Alert deduplication (`key`):** While an ask created by that hook with the same `key` is still open, repeat alerts return `200` (`duplicate: true`) without flooding the channel.
+- **Recovery (`resolve`):** A post with the same `key` and `"resolve": true` (or `?resolve=true`) is written as a plain reply to that alert and closes it if it is still open (`resolved` in the answer is the ask it closed; its claim then names the hook in `hook`, and no agent). An alert that waits for a person stays open until they ack it.
 - **Payload formats:** Accepts Slack/Discord-style `{"text": "..."}`, `{"content": "..."}`, `{"message": "..."}`, arbitrary JSON (pretty-printed), or plain UTF-8 text.
 
 ### Outgoing Webhooks (Grok Bot Routines, `Authorization`, & Dual/GitHub HMAC)

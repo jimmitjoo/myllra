@@ -450,7 +450,8 @@ func metrics(s *surface, w http.ResponseWriter, r *http.Request) error {
 
 // incomingQuery is the query of POST /in/{token}. Other parameters are ignored.
 type incomingQuery struct {
-	Key *string `json:"key,omitempty"`
+	Key     *string `json:"key,omitempty"`
+	Resolve bool    `json:"resolve,omitempty" serde:"default"`
 }
 
 // incoming is POST /in/{token}: 201, or 200 for a duplicate. An unknown token counts as a failed
@@ -469,7 +470,7 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	answer, err := s.svc.HookPost(r.Context(), token, q.Key, raw)
+	answer, err := s.svc.HookPost(r.Context(), token, q.Key, q.Resolve, raw)
 	if err != nil {
 		if e, isAPI := errors.AsType[*apierr.Error](err); isAPI && e.Status == http.StatusNotFound {
 			if limited := s.auth.RecordFailure(ip); limited != nil {
