@@ -111,6 +111,19 @@ func ParseTTL(raw string) (uint32, error) {
 	return uint32(seconds), nil
 }
 
+// ParseHookExpect reads --expect-every: 90s, 30m, 2h, 7d, or a bare number of seconds, within the
+// bounds the server takes.
+func ParseHookExpect(raw string) (uint32, error) {
+	seconds, err := ParseDuration(raw)
+	if err != nil {
+		return 0, err
+	}
+	if seconds < uint64(api.MinHookExpectSeconds) || seconds > uint64(api.MaxHookExpectSeconds) {
+		return 0, fmt.Errorf("%s is outside 1m to 7d (%d to %d seconds)", raw, api.MinHookExpectSeconds, api.MaxHookExpectSeconds)
+	}
+	return uint32(seconds), nil
+}
+
 // ParseExpiry reads --expires-in: 90s, 30m, 2h, 30d, or a bare number of seconds, at least 60.
 func ParseExpiry(raw string) (uint64, error) {
 	seconds, err := ParseDuration(raw)
@@ -932,7 +945,8 @@ func Hook(ctx context.Context, r *cmdenv.Run, a HookArgs) (cmdenv.Outcome, error
 	switch a.Name {
 	case "add":
 		ask := !a.NoAsk
-		reply, err := c.CreateHook(ctx, a.Channel, &api.CreateHookRequest{Name: a.Hook, Ask: &ask})
+		reply, err := c.CreateHook(ctx, a.Channel, &api.CreateHookRequest{Name: a.Hook, Ask: &ask,
+			ExpectEvery: a.ExpectEvery, QuietText: a.QuietText})
 		return showOnce(r, reply, err, func(v *api.HookResponse) (string, string, error) {
 			hook := &v.Hook
 			if hook.URL == nil {

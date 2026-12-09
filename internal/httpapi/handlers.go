@@ -451,10 +451,15 @@ func metrics(s *surface, w http.ResponseWriter, r *http.Request) error {
 // incomingQuery is the query of POST /in/{token}. Other parameters are ignored.
 type incomingQuery struct {
 	Key *string `json:"key,omitempty"`
+	// Pulse makes the post a pulse: the hook is alive, and nothing is written.
+	Pulse bool `json:"pulse,omitempty" serde:"default"`
+	// Next is read only with Pulse: the seconds within which the hook posts again. It is kept
+	// as text here, so that a post that is no pulse may send anything under that name.
+	Next *string `json:"next,omitempty"`
 }
 
-// incoming is POST /in/{token}: 201, or 200 for a duplicate. An unknown token counts as a failed
-// sign-in for the client's address.
+// incoming is POST /in/{token}: 201, or 200 for a duplicate, or 204 for a pulse, whose body is
+// not read. An unknown token counts as a failed sign-in for the client's address.
 func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 	ip := s.auth.ClientIP(r)
 	token, err := pathText("token")(r)
@@ -465,18 +470,29 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	raw, err := httpx.ReadBody(r)
-	if err != nil {
-		return err
-	}
-	answer, err := s.svc.HookPost(r.Context(), token, q.Key, raw)
-	if err != nil {
+	// noHook counts a post to an address no live hook has.
+	noHook := func(err error) error {
 		if e, isAPI := errors.AsType[*apierr.Error](err); isAPI && e.Status == http.StatusNotFound {
 			if limited := s.auth.RecordFailure(ip); limited != nil {
 				return limited
 			}
 		}
 		return err
+	}
+	if q.Pulse {
+		if err := s.svc.HookPulse(r.Context(), token, q.Next); err != nil {
+			return noHook(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	raw, err := httpx.ReadBody(r)
+	if err != nil {
+		return err
+	}
+	answer, err := s.svc.HookPost(r.Context(), token, q.Key, raw)
+	if err != nil {
+		return noHook(err)
 	}
 	status := http.StatusCreated
 	if answer.Duplicate {

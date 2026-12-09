@@ -707,10 +707,26 @@ func Hooks(list []api.HookInfo) string {
 		if h.LastUsedAt != nil {
 			used = "last used " + Time(*h.LastUsedAt)
 		}
-		fmt.Fprintf(&out, "%d hook:%s on #%s, %s, made by %s %s, %s\n", h.ID, CleanLine(h.Name),
-			CleanLine(h.Channel), ask, CleanLine(h.CreatedBy), Time(h.CreatedAt), used)
+		fmt.Fprintf(&out, "%d hook:%s on #%s, %s, made by %s %s, %s%s\n", h.ID, CleanLine(h.Name),
+			CleanLine(h.Channel), ask, CleanLine(h.CreatedBy), Time(h.CreatedAt), used, hookExpects(h))
 	}
 	return out.String()
+}
+
+// hookExpects is the end of a hook's line for one that expects posts: how often, and whether it
+// is quiet now. Empty for a hook that expects none, so its line stays as it was.
+func hookExpects(h api.HookInfo) string {
+	if h.ExpectEvery == nil {
+		return ""
+	}
+	expects := fmt.Sprintf(", expects a post every %d s", *h.ExpectEvery)
+	switch {
+	case h.QuietSince != nil:
+		expects += ", QUIET since " + Time(*h.QuietSince)
+	case h.ExpectedBy != nil:
+		expects += ", next by " + Time(*h.ExpectedBy)
+	}
+	return expects
 }
 
 // Webhooks is what `myllra webhook list` prints: never a secret.

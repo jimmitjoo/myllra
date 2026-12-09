@@ -37,6 +37,7 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 		"partner channels", "client diagnostics", "ask chains", "audit hash chain", "leases",
 		"webhook wake", "audit actor", "person asks", "oauth agent choice", "messages by hook",
 		"gate author owner now", "oauth retention", "agent handle history", "agent clients",
+		"hook expect",
 	}
 	if len(list) != len(want) {
 		t.Fatalf("%d migrations, want %d", len(list), len(want))
@@ -70,6 +71,7 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 		21: "a9aa38f6ca5bd6f0c534271eed4d157c19f6a7e827c5b67521c5355a2b496f1206390dd00f2895c73c3129e69c749816",
 		22: "83fdff9828ef4ca5ab2abb6024928a9389e64e2b6b54196e0b3c43da951e6b61edd1e27d84b2c1b1265aeda7df99d997",
 		23: "e0b762cf9cd8073cf59c1fccd7c0b629878d1e3673fbceddd069e5d79f421fcc608255fc68dbac71b99cf71365f64a21",
+		25: "2904b6c48ecda8e8cfd666c6878d020df0a950af896d11f88e875ce0d67a42b42515da0ab7a0f5d8bee654cefa2da915",
 	}
 	for _, m := range list {
 		if sum, ok := golden[m.Version]; ok && hex.EncodeToString(m.Checksum) != sum {

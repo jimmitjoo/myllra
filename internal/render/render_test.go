@@ -585,6 +585,11 @@ func TestHooksWebhooksAndKeys(t *testing.T) {
 	hook.Ask, hook.LastUsedAt = false, ptr(at(9, 30))
 	endsWith(t, Hooks([]api.HookInfo{hook}), ", posts plain messages, made by fredrik-claude 2026-12-03 09:00Z, last used 2026-12-03 09:30Z\n")
 	eq(t, Hooks(nil), "no hooks\n")
+	// A hook that expects posts says how often, and when the next is due or since when it is quiet.
+	hook.ExpectEvery, hook.ExpectedBy = ptr[uint32](3600), ptr(at(10, 30))
+	endsWith(t, Hooks([]api.HookInfo{hook}), ", last used 2026-12-03 09:30Z, expects a post every 3600 s, next by 2026-12-03 10:30Z\n")
+	hook.QuietSince = ptr(at(10, 31))
+	endsWith(t, Hooks([]api.HookInfo{hook}), ", expects a post every 3600 s, QUIET since 2026-12-03 10:31Z\n")
 
 	quiet := api.WebhookInfo{ID: 3, Agent: "fredrik-claude", Session: "faraday", URL: "https://bots.example/myllra",
 		CreatedAt: at(9, 0), LastDeliveredAt: ptr(at(9, 30)), UnansweredSince: ptr(at(9, 30)), UnansweredAsk: ptr[int64](77)}
