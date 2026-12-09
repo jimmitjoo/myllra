@@ -263,7 +263,7 @@ func TestWordsADescriptionNegatesDoNotCount(t *testing.T) {
 }
 
 func TestAPrepositionAWordInsideAnotherOrTheAskersNameIsNotAMatch(t *testing.T) {
-	// Routing miss #44: Fredrik's bot asked Johan about a subscription. "via" matched
+	// Routing miss #44: Fredrik's bot asked Johan a question for Johan himself. "via" matched
 	// @johan-arc, "sista" inside "Assistant" and "konto" inside "kontoret" matched
 	// @johan-steward, and "Fredrik", who asked, matched @johan-generativet; without the first
 	// three, Generativet would have won the route alone.
@@ -275,7 +275,7 @@ func TestAPrepositionAWordInsideAnotherOrTheAskersNameIsNotAMatch(t *testing.T) 
 		routeSampleAgent(5, "johan-proventus", "Proventus · Ekonomen: bokföring och leverantörsfakturor för Sourceful Labs.", false),
 	}
 	fredrik := &routeAsker{handle: "fredrik", name: "Fredrik Ahlgren"}
-	intent := "Hej @johan! Lödkolven här, Fredriks kodbot (via Fredriks Myllra-konto). Fredrik undrar: är prenumerationen på Miras konto uppsagd, och vilket datum gäller som sista dag? Vi planerar Miras övergång efter det. Tack! /Lödkolven för Fredrik"
+	intent := "Hej @johan! Lödkolven här, Fredriks kodbot (via Fredriks Myllra-konto). Fredrik undrar: vilket datum gäller som sista dag för avtalet? Tack! /Lödkolven för Fredrik"
 	resp, id := classifyCandidates("johan", "Johan Leitet", "johan", agents, intent, fredrik)
 	routeWant(t, resp, id, api.RouteFallbackDefault, "johan-rikke", 1)
 	for _, c := range resp.Candidates {

@@ -500,11 +500,11 @@ func TestTheNameOfThePersonWhoseAgentAsksDoesNotRoute(t *testing.T) {
 		t.Helper()
 		return prR(w.s.Route(w.ctx, c, api.RouteQuery{To: "johan", Intent: &intent})).must(t)
 	}
-	if r := route(fb, "Fredrik undrar om prenumerationen är uppsagd"); r.Outcome != api.RouteFallbackDefault ||
+	if r := route(fb, "Fredrik undrar vilket datum som gäller"); r.Outcome != api.RouteFallbackDefault ||
 		*r.TargetAgent != "johan-rikke" {
 		t.Fatalf("asked by fredrik: %+v", r)
 	}
-	if r := route(vb, "Fredrik undrar om prenumerationen är uppsagd"); r.Outcome != api.RouteMatched ||
+	if r := route(vb, "Fredrik undrar vilket datum som gäller"); r.Outcome != api.RouteMatched ||
 		*r.TargetAgent != "johan-generativet" {
 		t.Fatalf("asked by viktor: %+v", r)
 	}

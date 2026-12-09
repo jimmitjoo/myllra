@@ -431,8 +431,8 @@ type routeAsker struct {
 // not none: the agent the route goes to, why, and every candidate with its score, best first.
 // asker, when not nil, is the person whose agent asks: their name in the intent says who asks
 // ("Fredrik undrar …", "/Lödkolven för Fredrik"), not which agent is meant, so it counts for
-// nothing. It matched "podden Generativet som Johan gör med Fredrik" in a question about a
-// subscription (routing miss #44).
+// nothing. It matched "podden Generativet som Johan gör med Fredrik" in a question for Johan
+// himself (routing miss #44).
 func classifyCandidates(personHandle, personName, targetQuery string, agents []routeAgent, intent string, asker *routeAsker) (api.RouteResponse, *int64) {
 	allIntent := Tokenize(intent)
 	ownName := ownNameTokens(personHandle, personName)
