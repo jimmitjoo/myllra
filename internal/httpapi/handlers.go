@@ -523,7 +523,7 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	answer, err := s.svc.HookPost(r.Context(), token, q.Key, raw)
+	answer, err := s.svc.HookPost(r.Context(), token, q.Key, queryFlag(r, "resolve"), raw)
 	if err != nil {
 		return noHook(err)
 	}

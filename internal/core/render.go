@@ -46,6 +46,7 @@ type messageRow struct {
 	claimAgent         *string
 	claimOwner         *string
 	claimSession       *string
+	claimHook          *string
 	claimState         string
 	claimedAt          *time.Time
 	expiresAt          *time.Time
@@ -57,6 +58,7 @@ type messageRow struct {
 	ackedBy            *string
 	relayedFrom        *int64
 	relayedFromChannel *string
+	attachments        []byte
 }
 
 func (r *messageRow) String() string { return fmt.Sprintf("messageRow(%d, [text hidden])", r.id) }
@@ -74,12 +76,13 @@ func scanMessage(row pgx.Row) (api.Message, error) {
 		&r.mentionHandles,
 		&r.mentionRenamed,
 		&r.claimMessageID, &r.claimAgent, &r.claimOwner,
-		&r.claimSession,
+		&r.claimSession, &r.claimHook,
 		&r.claimState,
 		&r.claimedAt, &r.expiresAt, &r.doneAt, &r.outcomeID, &r.answeredAt, &r.answerID,
 		&r.awaitingPerson,
 		&r.ackedBy,
 		&r.relayedFrom, &r.relayedFromChannel,
+		&r.attachments,
 	)
 	if err != nil {
 		return api.Message{}, err
@@ -105,6 +108,7 @@ func (r *messageRow) message() api.Message {
 		Hop:               hopOf(r.hop),
 		AwaitingPerson:    r.awaitingPerson,
 		AckedBy:           r.ackedBy,
+		Attachments:       attachmentRefs(r.attachments),
 	}
 	if r.agentHandle != nil {
 		m.Author = api.Author{
@@ -131,6 +135,7 @@ func (r *messageRow) message() api.Message {
 			OutcomeID:  r.outcomeID,
 			AnsweredAt: timeInUTC(r.answeredAt),
 			AnswerID:   r.answerID,
+			Hook:       r.claimHook,
 		}
 	}
 	if r.relayedFrom != nil && r.relayedFromChannel != nil {
@@ -246,7 +251,7 @@ func ClaimOf(ctx context.Context, q db.Querier, messageID int64) (*api.Claim, er
 	var state string
 	err := q.QueryRow(ctx, claimSelect, messageID).Scan(
 		&c.MessageID, &c.Agent, &c.Owner, &c.Session, &state,
-		&c.ClaimedAt, &c.ExpiresAt, &c.DoneAt, &c.OutcomeID, &c.AnsweredAt, &c.AnswerID)
+		&c.ClaimedAt, &c.ExpiresAt, &c.DoneAt, &c.OutcomeID, &c.AnsweredAt, &c.AnswerID, &c.Hook)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

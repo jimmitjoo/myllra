@@ -19,6 +19,18 @@ const claimStateSQL = `case when cl.done_at is not null then 'done'
             when cl.expires_at <= now() then 'expired'
             else 'held' end`
 
+// attachmentRefSQL is the JSON a message or a gate item shows of file f: what it is and its
+// state, never its bytes (attachmentRefs reads it). SPEC.md, "Attachments".
+const attachmentRefSQL = `json_build_object(
+                'id', f.id, 'name', f.name, 'content_type', f.content_type, 'size', f.size, 'sha256', f.sha256,
+                'state', case f.removed_reason when 'expired' then 'expired' when 'removed' then 'removed'
+                         else 'available' end)`
+
+// messageAttachmentsSQL is the files message m points to, in their order, as JSON.
+const messageAttachmentsSQL = `(select coalesce(json_agg(` + attachmentRefSQL + ` order by l.position), '[]'::json)
+          from message_attachments l join attachments f on f.id = l.attachment_id
+         where l.message_id = m.id)`
+
 // MessageSelect is the select every message read starts with (ops/render.rs MESSAGE_SELECT). It
 // joins in the author, the mentions and the claim as it stands now, so a message looks the same
 // whichever route returns it. Callers add where and order by; m is the message and ch its
@@ -40,8 +52,9 @@ select m.id, ch.name as channel,
        array(select hh.handle || ' ' || hx.handle from agent_handle_history hh
                join agents hx on hx.id = hh.agent_id
               where hh.agent_id = any(m.mention_agents)) as mention_renamed,
-       cl.message_id as claim_message_id, ca.handle as claim_agent, cp.handle as claim_owner,
-       cl.session as claim_session,
+       cl.message_id as claim_message_id, ca.handle as claim_agent,
+       coalesce(cp.handle, clhp.handle) as claim_owner,
+       cl.session as claim_session, clh.name as claim_hook,
        ` + claimStateSQL + ` as claim_state,
        cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id, cl.answered_at, cl.answer_id,
        case when m.waits_for_person and m.redacted_at is null and cl.done_at is null
@@ -52,7 +65,8 @@ select m.id, ch.name as channel,
                         order by array_position(m.mention_persons, w.id))
             else '{}'::text[] end as awaiting_person,
        pkp.handle as acked_by,
-       m.relayed_from, rfc.name as relayed_from_channel
+       m.relayed_from, rfc.name as relayed_from_channel,
+       ` + messageAttachmentsSQL + ` as attachments
   from messages m
   join channels ch on ch.id = m.channel_id
   left join agents a on a.id = m.agent_id
@@ -64,6 +78,9 @@ select m.id, ch.name as channel,
   left join claims cl on cl.message_id = m.id
   left join agents ca on ca.id = cl.agent_id
   left join persons cp on cp.id = ca.owner_id
+  left join hooks clh on clh.id = cl.hook_id
+  left join agents clha on clha.id = clh.created_by
+  left join persons clhp on clhp.id = clha.owner_id
   left join person_acks pk on pk.message_id = m.id
   left join persons pkp on pkp.id = pk.person_id
   left join messages rf on rf.id = m.relayed_from
@@ -72,12 +89,17 @@ select m.id, ch.name as channel,
 
 // claimSelect is the claim on one message ($1) as it stands now (ops/render.rs CLAIM_SELECT).
 const claimSelect = `
-select cl.message_id, ca.handle as agent, cp.handle as owner, cl.session,
+select cl.message_id, coalesce(ca.handle, '') as agent, coalesce(cp.handle, clhp.handle, '') as owner,
+       cl.session,
        ` + claimStateSQL + ` as state,
-       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id, cl.answered_at, cl.answer_id
+       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id, cl.answered_at, cl.answer_id,
+       clh.name as hook
   from claims cl
-  join agents ca on ca.id = cl.agent_id
-  join persons cp on cp.id = ca.owner_id
+  left join agents ca on ca.id = cl.agent_id
+  left join persons cp on cp.id = ca.owner_id
+  left join hooks clh on clh.id = cl.hook_id
+  left join agents clha on clha.id = clh.created_by
+  left join persons clhp on clhp.id = clha.owner_id
  where cl.message_id = $1
 `
 

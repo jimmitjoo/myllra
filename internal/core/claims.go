@@ -138,7 +138,8 @@ const (
 	ensureClaimRowSQL = `insert into claims (message_id, agent_id, session, expires_at)
          values ($1, $2, $3, now())
          on conflict (message_id) do nothing`
-	lockClaimRowSQL = `select agent_id, (done_at is not null) as done, (expires_at <= now()) as expired,
+	// lockClaimRowSQL: the agent is 0 for a claim a hook closed, which no agent holds.
+	lockClaimRowSQL = `select coalesce(agent_id, 0), (done_at is not null) as done, (expires_at <= now()) as expired,
                 (answered_at is not null) as answered
            from claims where message_id = $1 for update`
 	releaseClaimSQL = `delete from claims
@@ -180,13 +181,12 @@ func (s *Service) Claim(ctx context.Context, c *Caller, id int64, req api.ClaimR
 		if err != nil {
 			return api.ClaimResponse{}, err
 		}
-		if won {
-			if current == nil {
-				return api.ClaimResponse{}, fmt.Errorf("the claim on ask %d, which the server just made, is gone", id)
-			}
+		if won && current != nil {
 			return api.ClaimResponse{Claim: *current}, nil
 		}
 		if current == nil {
+			// A person's ack that lands between the claim and this read closes the ask and
+			// removes the claim: the same 409 as when the ack came first.
 			person, err := ackedBy(ctx, s.DB.Pool, id)
 			if err != nil {
 				return api.ClaimResponse{}, err
@@ -514,6 +514,9 @@ func (s *Service) Open(ctx context.Context, c *Caller, q api.OpenQuery) (api.Mes
 		if messages, err = QueryMessages(ctx, s.DB.Pool, openForCallerQuery, c.AgentID, c.OwnerID, c.Session, maxOpenAsks); err != nil {
 			return api.MessagesResponse{}, err
 		}
+	}
+	if err := s.hideFilesFromCutOffGuest(ctx, c, messages); err != nil {
+		return api.MessagesResponse{}, err
 	}
 	return api.MessagesResponse{Messages: messages}, nil
 }
