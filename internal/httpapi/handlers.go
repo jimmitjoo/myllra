@@ -450,8 +450,14 @@ func metrics(s *surface, w http.ResponseWriter, r *http.Request) error {
 
 // incomingQuery is the query of POST /in/{token}. Other parameters are ignored.
 type incomingQuery struct {
-	Key     *string `json:"key,omitempty"`
-	Resolve bool    `json:"resolve,omitempty" serde:"default"`
+	Key *string `json:"key,omitempty"`
+}
+
+// queryFlag is true only when the query string carries name=true once; other values and repeats
+// are ignored, as unknown query parameters on /in/{token} are.
+func queryFlag(r *http.Request, name string) bool {
+	values := r.URL.Query()[name]
+	return len(values) == 1 && values[0] == "true"
 }
 
 // incoming is POST /in/{token}: 201, or 200 for a duplicate. An unknown token counts as a failed
@@ -470,7 +476,7 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	answer, err := s.svc.HookPost(r.Context(), token, q.Key, q.Resolve, raw)
+	answer, err := s.svc.HookPost(r.Context(), token, q.Key, queryFlag(r, "resolve"), raw)
 	if err != nil {
 		if e, isAPI := errors.AsType[*apierr.Error](err); isAPI && e.Status == http.StatusNotFound {
 			if limited := s.auth.RecordFailure(ip); limited != nil {

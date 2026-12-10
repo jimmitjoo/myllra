@@ -137,7 +137,6 @@ func TestAResolveNeedsAKey(t *testing.T) {
 	fa, path := setup(t, srv)
 	srv.Anon().PostRaw(t, path+"?resolve=true", []byte("over")).ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
 	srv.Anon().PostRaw(t, path, []byte(`{"text": "over", "resolve": true}`)).ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
-	srv.Anon().PostRaw(t, path+"?key=disk&resolve=perhaps", []byte("over")).ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
 	var read api.MessagesResponse
 	fa.Get(t, "channels/alarms/messages").Expect(t, http.StatusOK).JSON(t, &read)
 	if len(read.Messages) != 0 {
@@ -145,7 +144,29 @@ func TestAResolveNeedsAKey(t *testing.T) {
 	}
 }
 
-func TestAResolveTakesTheAskFromAnAgentThatHoldsIt(t *testing.T) {
+// Stray query values under resolve are ignored as other unknown parameters are, and the JSON
+// object still decides when it carries a boolean resolve.
+func TestStrayResolveQueryValuesAreIgnored(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	fa, path := setup(t, srv)
+	alarm := incoming(t, srv, path+"?key=disk&resolve=yes", "disk full", http.StatusCreated)
+	if m := message(t, fa, alarm.ID); !m.Ask || alarm.Resolved != nil {
+		t.Fatalf("resolve=yes did not post an ask: %+v, %+v", alarm, m)
+	}
+	// Repeated resolve parameters are ignored too.
+	if dup := incoming(t, srv, path+"?key=disk&resolve=true&resolve=true", "still full", http.StatusOK); !dup.Duplicate || dup.Resolved != nil {
+		t.Fatalf("repeated resolve query answered %+v", dup)
+	}
+	// Even with a stray query value, the JSON object's boolean resolve wins.
+	over := incoming(t, srv, path+"?resolve=yes", `{"text": "disk has room again", "key": "disk", "resolve": true}`, http.StatusCreated)
+	if over.Resolved == nil || *over.Resolved != alarm.ID {
+		t.Fatalf("JSON resolve with stray query answered %+v", over)
+	}
+	closedByHook(t, message(t, fa, alarm.ID), over.ID)
+}
+
+func TestAResolveLeavesAnAskHeldByALiveClaim(t *testing.T) {
 	t.Parallel()
 	srv := testkit.Start(t)
 	fa, path := setup(t, srv)
@@ -154,15 +175,43 @@ func TestAResolveTakesTheAskFromAnAgentThatHoldsIt(t *testing.T) {
 	ta.Post(t, fmt.Sprintf("messages/%d/claim", alarm.ID), map[string]any{}).Expect(t, http.StatusOK)
 
 	over := incoming(t, srv, path+"?key=disk&resolve=true", "disk has room again", http.StatusCreated)
+	if over.Resolved != nil {
+		t.Fatalf("the resolve closed %d while held by a live claim", *over.Resolved)
+	}
+	if reply := message(t, fa, over.ID); reply.Ask || reply.ReplyTo == nil || *reply.ReplyTo != alarm.ID {
+		t.Fatalf("the reply is %+v", reply)
+	}
+	if c := message(t, fa, alarm.ID).Claim; c == nil || c.State != api.ClaimHeld || c.Agent != "tobias-a" || c.Hook != nil {
+		t.Fatalf("the live claim changed: %+v", c)
+	}
+	// The working agent keeps its claim and can still finish with done.
+	var done api.DoneResponse
+	ta.Post(t, fmt.Sprintf("messages/%d/done", alarm.ID), map[string]any{"text": "freed 10 GB"}).
+		Expect(t, http.StatusCreated).JSON(t, &done)
+	byAnAgent(t, &done.Claim, "tobias-a")
+	if done.Claim.State != api.ClaimDone || done.Claim.OutcomeID == nil || *done.Claim.OutcomeID != done.Message.ID {
+		t.Fatalf("done answered %+v", done)
+	}
+}
+
+func TestAResolveTakesOverAnExpiredClaim(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	fa, path := setup(t, srv)
+	ta := srv.PersonWithAgent(t, "tobias", "tobias-a")
+	alarm := incoming(t, srv, path+"?key=disk", "disk full", http.StatusCreated)
+	ta.Post(t, fmt.Sprintf("messages/%d/claim", alarm.ID), map[string]any{}).Expect(t, http.StatusOK)
+	srv.ExpireClaim(t, alarm.ID)
+
+	over := incoming(t, srv, path+"?key=disk&resolve=true", "disk has room again", http.StatusCreated)
 	if over.Resolved == nil || *over.Resolved != alarm.ID {
 		t.Fatalf("the resolve answered %+v", over)
 	}
 	closedByHook(t, message(t, fa, alarm.ID), over.ID)
-	// The agent that was on it learns so when it reports.
 	ta.Post(t, fmt.Sprintf("messages/%d/done", alarm.ID), map[string]any{"text": "freed 10 GB"}).
 		ExpectError(t, http.StatusConflict, api.CodeAlreadyDone)
 	ta.Post(t, fmt.Sprintf("messages/%d/claim", alarm.ID), map[string]any{}).ExpectError(t, http.StatusConflict, api.CodeAlreadyDone)
-	// So does the agent that made the hook: the claim in its 409 is not its own, so it cannot
+	// The agent that made the hook gets 409 with a claim that is not its own, so it cannot
 	// take the answer to mean that its own done went through.
 	var refused struct {
 		Error struct {
@@ -189,8 +238,9 @@ func TestAnAgentInASessionNamedLikeAHookIsStillAnAgent(t *testing.T) {
 	byAnAgent(t, message(t, fa, alarm.ID).Claim, "fredrik-a")
 }
 
-// Release takes no lock on the ask, so it may drop the claim at any point of a resolve. The
-// resolve closes the ask all the same, and neither answers a 500.
+// Release takes no lock on the ask, so it may drop the claim at any point of a resolve. Neither
+// answers a 500: either release dropped the claim first and the resolve closed the ask, or the
+// resolve saw the live claim and left it alone for release to drop.
 func TestAResolveAndAReleaseAtOnce(t *testing.T) {
 	t.Parallel()
 	srv := testkit.Start(t)
@@ -205,13 +255,50 @@ func TestAResolveAndAReleaseAtOnce(t *testing.T) {
 		)
 		var over api.IncomingResponse
 		answers[0].Expect(t, http.StatusCreated).JSON(t, &over)
-		if over.Resolved == nil || *over.Resolved != alarm.ID {
-			t.Fatalf("round %d: the resolve answered %+v", round, over)
+		answers[1].Expect(t, http.StatusNoContent)
+		if over.Resolved != nil {
+			if *over.Resolved != alarm.ID {
+				t.Fatalf("round %d: resolved %d, want %d", round, *over.Resolved, alarm.ID)
+			}
+			closedByHook(t, message(t, fa, alarm.ID), over.ID)
+		} else if c := message(t, fa, alarm.ID).Claim; c != nil {
+			t.Fatalf("round %d: release dropped the claim, yet got %+v", round, c)
 		}
-		if s := answers[1].Status; s != http.StatusNoContent && s != http.StatusConflict {
-			t.Fatalf("round %d: release answered %s", round, answers[1])
+	}
+}
+
+// A resolve and a claim at once both take the ask's lock first: either the claim wins and the
+// resolve leaves the live claim alone, or the resolve closes the ask and the claim gets 409.
+func TestAResolveAndAClaimAtOnce(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	fa, path := setup(t, srv)
+	for round := range 12 {
+		key := fmt.Sprintf("cpu-%d", round)
+		alarm := incoming(t, srv, path+"?key="+key, "cpu high", http.StatusCreated)
+		answers := testkit.AtOnce(t,
+			srv.Anon().Request(t, http.MethodPost, path+"?key="+key+"&resolve=true", []byte("cpu calm")),
+			fa.Request(t, http.MethodPost, fmt.Sprintf("messages/%d/claim", alarm.ID), []byte(`{}`)),
+		)
+		var over api.IncomingResponse
+		answers[0].Expect(t, http.StatusCreated).JSON(t, &over)
+		ask := message(t, fa, alarm.ID)
+		switch answers[1].Status {
+		case http.StatusOK:
+			if over.Resolved != nil {
+				t.Fatalf("round %d: both claim and resolve won: %+v, %+v", round, over, ask.Claim)
+			}
+			if ask.Claim == nil || ask.Claim.State != api.ClaimHeld || ask.Claim.Agent != "fredrik-a" {
+				t.Fatalf("round %d: claim won, yet claim is %+v", round, ask.Claim)
+			}
+		case http.StatusConflict:
+			if answers[1].Code(t) != api.CodeAlreadyDone || over.Resolved == nil || *over.Resolved != alarm.ID {
+				t.Fatalf("round %d: claim answered %s, resolve %+v", round, answers[1], over)
+			}
+			closedByHook(t, ask, over.ID)
+		default:
+			t.Fatalf("round %d: claim answered %s", round, answers[1])
 		}
-		closedByHook(t, message(t, fa, alarm.ID), over.ID)
 	}
 }
 

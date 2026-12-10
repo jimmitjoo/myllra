@@ -52,10 +52,10 @@ const (
               order by m.id desc limit 1`
 	askRedactedSQL = "select redacted_at is not null from messages where id = $1"
 	// resolveClaimSQL closes ask $1 as hook $2 with outcome $3, in one statement: it makes the
-	// done claim when the ask has none, and takes over one that is open, whoever holds it and
-	// whether or not it ran out. A claim that is done or answered is left alone; then no row
-	// comes back. Being one statement, it needs no claim row to be there first, so a release or
-	// the removal of an agent, which lock no ask, can drop the claim at any moment before it.
+	// done claim when the ask has none, and takes over one that ran out. A claim that is done,
+	// answered or still live (held by an agent) is left alone; then no row comes back. Being one
+	// statement, it needs no claim row to be there first, so a release or the removal of an agent,
+	// which lock no ask, can drop the claim at any moment before it.
 	resolveClaimSQL = `
 insert into claims (message_id, hook_id, session, claimed_at, expires_at, done_at, outcome_id)
 values ($1, $2, '', now(), now(), now(), $3)
@@ -64,10 +64,12 @@ on conflict (message_id) do update
        hook_id = excluded.hook_id,
        session = '',
        claimed_at = excluded.claimed_at,
-       expires_at = greatest(claims.expires_at, excluded.expires_at),
+       expires_at = excluded.expires_at,
        done_at = excluded.done_at,
        outcome_id = excluded.outcome_id
- where claims.done_at is null and claims.answered_at is null
+ where claims.done_at is null
+   and claims.answered_at is null
+   and claims.expires_at <= now()
 returning message_id`
 	stampHookSQL = "update hooks set last_used_at = now() where id = $1"
 )
@@ -274,63 +276,74 @@ func (s *Service) HookPost(ctx context.Context, token string, queryKey *string, 
 	return answer, nil
 }
 
+// errAskRedacted ends resolveHookAsk's transaction when the ask it chose was redacted while it
+// waited for the ask's lock: rolling back releases that lock before looking again for an older
+// non-redacted ask with the same key.
+var errAskRedacted = errors.New("the ask was redacted while waiting for its lock")
+
 // resolveHookAsk writes line, the text of a post with resolve: a plain message, never an ask,
-// under the newest ask of the hook with that key. When that ask is still open and waits for no
-// person, the line closes it as its outcome, whoever holds a claim on it: the alarm is over, so
-// no one needs to take it on. The claim is then done and names the hook, and no agent
-// (resolveClaimSQL). An ask that is closed already, or that waits for a person, only gets the
-// line; with no such ask, or one that was redacted meanwhile, the line stands alone.
+// under the newest non-redacted ask of the hook with that key. When that ask is still open,
+// waits for no person, and has no live claim (unclaimed or expired), the line closes it as its
+// outcome: the claim is then done and names the hook, and no agent (resolveClaimSQL). An ask
+// that is closed already, held by a live claim, or waits for a person only gets the line; with no
+// such ask the line stands alone.
 //
 // It takes the ask's lock first, as Claim, Done and a person's ack do, so none of them crosses
 // it, and the insert takes the writers' lock last, as in Done. Call AfterPublish once it returns.
 func (s *Service) resolveHookAsk(ctx context.Context, hook liveHook, key string, line *NewMessage) (api.IncomingResponse, error) {
-	var found int64
-	err := s.DB.Pool.QueryRow(ctx, newestHookAskSQL, hook.id, key).Scan(&found)
-	hasAsk := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return api.IncomingResponse{}, fmt.Errorf("look for the ask a resolve speaks of: %w", err)
-	}
-
 	var answer api.IncomingResponse
-	err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
-		closes := false
-		if hasAsk {
-			under, mayClose, err := lockForResolve(ctx, tx, found)
+	for {
+		var found int64
+		err := s.DB.Pool.QueryRow(ctx, newestHookAskSQL, hook.id, key).Scan(&found)
+		hasAsk := err == nil
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return api.IncomingResponse{}, fmt.Errorf("look for the ask a resolve speaks of: %w", err)
+		}
+		line.ReplyTo = nil
+		err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
+			closes := false
+			if hasAsk {
+				under, mayClose, err := lockForResolve(ctx, tx, found)
+				if err != nil {
+					return err
+				}
+				if !under {
+					return errAskRedacted
+				}
+				line.ReplyTo = &found
+				closes = mayClose
+			}
+			id, _, err := s.Publish(ctx, tx, line, nil, nil, "")
 			if err != nil {
 				return err
 			}
-			if under {
-				line.ReplyTo = &found
+			if id == nil {
+				return errors.New("a hook insert wrote nothing")
 			}
-			closes = mayClose
-		}
-		id, _, err := s.Publish(ctx, tx, line, nil, nil, "")
-		if err != nil {
-			return err
-		}
-		if id == nil {
-			return errors.New("a hook insert wrote nothing")
-		}
-		answer = api.IncomingResponse{ID: *id}
-		if !closes {
+			answer = api.IncomingResponse{ID: *id}
+			if !closes {
+				return nil
+			}
+			var closed int64
+			err = tx.QueryRow(ctx, resolveClaimSQL, found, hook.id, *id).Scan(&closed)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// A live claim, done or answer is on the ask: the line is written and nothing else.
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("close ask %d for its hook: %w", found, err)
+			}
+			answer.Resolved = &found
 			return nil
-		}
-		var closed int64
-		err = tx.QueryRow(ctx, resolveClaimSQL, found, hook.id, *id).Scan(&closed)
-		if errors.Is(err, pgx.ErrNoRows) {
-			// An agent's done or answer is on the ask: the line is written and nothing else.
-			return nil
+		})
+		if errors.Is(err, errAskRedacted) {
+			continue
 		}
 		if err != nil {
-			return fmt.Errorf("close ask %d for its hook: %w", found, err)
+			return api.IncomingResponse{}, err
 		}
-		answer.Resolved = &found
-		return nil
-	})
-	if err != nil {
-		return api.IncomingResponse{}, err
+		return answer, nil
 	}
-	return answer, nil
 }
 
 // lockForResolve locks ask for the rest of tx. under says whether the resolve's line goes under

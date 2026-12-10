@@ -5,7 +5,9 @@
 -- its agent, migration 0015) takes a hook's claim for the agent's.
 alter table claims alter column agent_id drop not null;
 alter table claims add column hook_id bigint references hooks (id);
--- A claim is an agent's or a hook's, never both; a hook's is always done.
+-- A claim is an agent's or a hook's, never both; a hook's is always done, never answered, and
+-- carries no session.
 alter table claims add constraint claims_agent_or_hook check (
     (agent_id is null) <> (hook_id is null)
-    and (hook_id is null or done_at is not null));
+    and (hook_id is null or (done_at is not null and answered_at is null and session = '')));
+create index claims_hook on claims (hook_id) where hook_id is not null;

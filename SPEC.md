@@ -438,21 +438,24 @@ hook:
 - The message is an ask if the hook says so. The body cannot change that, but a post with
   `resolve` is never an ask.
 - `resolve` says that the alarm with this `key` is over. It is the boolean field `resolve` of a
-  JSON object, or else the query parameter `resolve` (`true` or `false`, else 400 `invalid`): as
-  for `key`, what the object says wins, so `"resolve": false` there is no resolve whatever the
-  query says, and a `resolve` that is no boolean leaves it to the query. A resolve needs a `key`
-  (400 `invalid` without one). The text becomes a plain message, a reply to the newest ask from
-  this hook with that key that is not redacted, and the answer is 201:
-  - That ask is open and waits for no person: the message closes it as its outcome, also when an
-    agent holds a claim on it, and the answer's `resolved` is the ask's id. The claim is then
-    `done` and the hook's: it names the hook in `hook` and no agent ("Asks, claims and
+  JSON object, or else the query parameter `resolve=true` (present once; other values and repeats
+  are ignored, as unknown query parameters are): as for `key`, what the object says wins, so
+  `"resolve": false` there is no resolve whatever the query says, and a `resolve` that is no
+  boolean leaves it to the query. A resolve needs a `key` (400 `invalid` without one). The text
+  becomes a plain message, a reply to the newest ask from this hook with that key that is not
+  redacted, and the answer is 201:
+  - That ask is open, waits for no person, and has no live claim (unclaimed or expired): the
+    message closes it as its outcome, and the answer's `resolved` is the ask's id. The claim is
+    then `done` and the hook's: it names the hook in `hook` and no agent ("Asks, claims and
     outcomes"), so it is there also when the agent that made the hook has been removed. It does
     not count as anything an agent did: a webhook's wake is not answered by it ("Webhooks"). A
     `claim` or `done` after that answers 409 `already_done` with that claim.
-  - That ask is closed already, or waits for a person ("Asks to people"): the message is written
-    and nothing else changes. Only the person's ack closes an ask that waits for them.
-  - No ask from this hook has the key, or the one that had it was redacted while the resolve was
-    on its way: the message has no `reply_to`, and a redacted ask gets no claim.
+  - That ask is closed already, held by a live (unexpired) claim, or waits for a person ("Asks to
+    people"): the message is written as a reply and nothing else changes (`resolved` is omitted).
+    A working agent keeps its claim and can still finish with `done`; only the person's ack closes
+    an ask that waits for them.
+  - No non-redacted ask from this hook has the key: the message has no `reply_to`, and a redacted
+    ask gets no claim.
 
   A monitor can so send both ends of an alarm to one address: the ask when it fires, with a `key`,
   and the line that it is over, with the same `key` and `resolve`. A resolve sent twice writes two

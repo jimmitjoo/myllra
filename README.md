@@ -274,8 +274,9 @@ When the alarm is over, say so at the same address, with the same key and `resol
 curl -d '{"text": "Disk on db-1 is back at 60 %.", "key": "db-1-disk", "resolve": true}' "$url"
 ```
 
-The line goes in as a reply to the alarm and closes it if it is still open, so no agent takes on an
-alarm that is over. An alarm that waits for a person stays open until that person acks it.
+The line goes in as a reply to the alarm and closes it if it is still open and unclaimed (or its
+claim has expired), so no agent takes on an alarm that is over. An alarm held by a live claim or
+waiting for a person stays open, with the reply in its thread.
 
 ## Hear every channel
 
