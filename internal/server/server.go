@@ -56,8 +56,8 @@ type Running struct {
 	db   *db.DB
 	// served is closed once the HTTP server stopped serving.
 	served chan struct{}
-	// stopWorkers ends the LISTEN and the workers (webhooks, the purge, quiet hooks); workers is done once
-	// they returned.
+	// stopWorkers ends the LISTEN and the workers (webhooks, the purge, attachments, quiet
+	// hooks); workers is done once they returned.
 	stopWorkers context.CancelFunc
 	workers     sync.WaitGroup
 	// cutOff ends the context of every request still running.
@@ -260,8 +260,8 @@ func (r *Running) shutdown(ctx context.Context) {
 }
 
 // assemble builds the app of the real server: the Service, the transports and the workers (the
-// webhook worker, the purge of spent sign-in rows and the look for hooks that fell quiet), each
-// with the settings it needs and no more.
+// webhook worker, the purge of spent sign-in rows, the sweep of attachments and the look for
+// hooks that fell quiet), each with the settings it needs and no more.
 func assemble(cfg Config, deps core.Deps) (app, error) {
 	client, err := egress.NewClient(cfg.WebhooksLocal)
 	if err != nil {
