@@ -719,7 +719,7 @@ func hookExpects(h api.HookInfo) string {
 	if h.ExpectEvery == nil {
 		return ""
 	}
-	expects := fmt.Sprintf(", expects a post every %d s", *h.ExpectEvery)
+	expects := ", expects a post every " + hookEvery(*h.ExpectEvery)
 	switch {
 	case h.QuietSince != nil:
 		expects += ", QUIET since " + Time(*h.QuietSince)
@@ -727,6 +727,20 @@ func hookExpects(h api.HookInfo) string {
 		expects += ", next by " + Time(*h.ExpectedBy)
 	}
 	return expects
+}
+
+// hookEvery formats an interval in seconds using the largest whole unit (d, h, m or s).
+func hookEvery(secs uint32) string {
+	switch {
+	case secs%86400 == 0:
+		return fmt.Sprintf("%dd", secs/86400)
+	case secs%3600 == 0:
+		return fmt.Sprintf("%dh", secs/3600)
+	case secs%60 == 0:
+		return fmt.Sprintf("%dm", secs/60)
+	default:
+		return fmt.Sprintf("%ds", secs)
+	}
 }
 
 // Webhooks is what `myllra webhook list` prints: never a secret.

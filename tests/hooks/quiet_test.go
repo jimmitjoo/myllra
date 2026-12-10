@@ -4,6 +4,7 @@ package hooks
 // the server writes for a quiet hook is tested in internal/core, where the clock can be set.
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -66,15 +67,54 @@ func TestAPulseAnswers204AndWritesNothing(t *testing.T) {
 
 	srv.Anon().PostRaw(t, path+"?pulse=true&next=30", nil).ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
 	srv.Anon().PostRaw(t, path+"?pulse=true&next=soon", nil).ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
-	srv.Anon().PostRaw(t, path+"?pulse=perhaps", []byte("x")).ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
+	srv.Anon().PostRaw(t, path+"?pulse=true&next=60&next=120", nil).ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
 	srv.Anon().PostRaw(t, "/in/myllra_in_nothing-here?pulse=true", nil).ExpectError(t, http.StatusNotFound, api.CodeNotFound)
-	// Without pulse the post is a message as before, and next is not read, whatever it holds:
-	// a monitor may well send a parameter of that name for its own ends.
-	incoming(t, srv, path+"?pulse=false&next=30", "disk full", http.StatusCreated)
-	incoming(t, srv, path+"?pulse=false&next=abc", "disk still full", http.StatusCreated)
-	incoming(t, srv, path+"?next=https://example.com/runbook", "disk full as ever", http.StatusCreated)
+	// Without pulse=true the post is a message as before, and stray/repeated pulse or next
+	// parameters are ignored, as unknown query parameters on /in/{token} are.
+	for i, q := range []string{
+		"?pulse=false&next=30",
+		"?pulse=false&next=abc",
+		"?next=https://example.com/runbook",
+		"?next=a&next=b",
+		"?pulse=1",
+		"?pulse=TRUE",
+		"?pulse=",
+		"?pulse",
+		"?pulse=perhaps",
+		"?pulse=true&pulse=true",
+	} {
+		incoming(t, srv, path+q, fmt.Sprintf("disk full %d", i), http.StatusCreated)
+	}
 	fa.Get(t, "channels/alarms/messages").Expect(t, http.StatusOK).JSON(t, &read)
-	if len(read.Messages) != 3 {
-		t.Fatalf("%d messages in alarms, want the three posts", len(read.Messages))
+	if len(read.Messages) != 10 {
+		t.Fatalf("%d messages in alarms, want 10", len(read.Messages))
+	}
+}
+
+func TestAPulseToARevokedHookIs404(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-a")
+	fa.CreateChannel(t, "alarms")
+	var made api.HookResponse
+	fa.Post(t, "channels/alarms/hooks", map[string]any{"name": "till-1", "expect_every": 3600}).
+		Expect(t, http.StatusCreated).JSON(t, &made)
+	path := testkit.HookPath(t, *made.Hook.URL)
+	srv.Anon().PostRaw(t, path+"?pulse=true", nil).Expect(t, http.StatusNoContent)
+
+	fa.Delete(t, fmt.Sprintf("hooks/%d", made.Hook.ID)).Expect(t, http.StatusNoContent)
+	srv.Anon().PostRaw(t, path+"?pulse=true", nil).ExpectError(t, http.StatusNotFound, api.CodeNotFound)
+}
+
+func TestAPulseSharesTheHooksRateLimit(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	_, path := setup(t, srv)
+	for range 60 {
+		srv.Anon().PostRaw(t, path+"?pulse=true", nil).Expect(t, http.StatusNoContent)
+	}
+	resp := srv.Anon().PostRaw(t, path+"?pulse=true", nil).ExpectError(t, http.StatusTooManyRequests, api.CodeRateLimited)
+	if resp.Header.Get("Retry-After") == "" {
+		t.Fatal("rate-limited pulse had no Retry-After header")
 	}
 }

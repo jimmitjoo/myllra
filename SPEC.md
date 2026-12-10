@@ -445,13 +445,15 @@ that the server says when it is late:
   (60 to 604800, else 400 `invalid`). The hook's `expected_by` is when its next post is due: at
   first `expect_every` after it was made, and after every post to its address, duplicates too,
   `expect_every` after that post.
-- **The pulse.** `POST /in/{token}?pulse=true` says the hook is alive and writes nothing: 204, no
-  body, and the body sent is not read. It counts as a post in every other way (`last_used_at`,
-  `expected_by`, the 60 a minute). `next` with it (60 to 604800, else 400 `invalid`) is the
-  seconds within which the hook posts again, instead of `expect_every`, this once: a machine that
-  is switched off for the night says so with its last pulse. Without `pulse`, `next` is not read,
-  whatever it holds: a post that is no pulse may send a parameter of that name for its own ends.
-  A hook that expects nothing takes a pulse too; `next` then changes nothing.
+- **The pulse.** `POST /in/{token}?pulse=true` (with `pulse=true` present once; other values and
+  repeats are ignored, as unknown query parameters are) says the hook is alive and writes nothing:
+  204, no body, and the body sent is not read. It counts as a post in every other way
+  (`last_used_at`, `expected_by`, the 60 a minute). `next` with it (60 to 604800, present at most
+  once, else 400 `invalid`) is the seconds within which the hook posts again, instead of
+  `expect_every`, this once: a machine that is switched off for the night says so with its last
+  pulse. Without `pulse=true`, `next` is not read, whatever it holds or how many times it appears:
+  a post that is no pulse may send parameters of that name for its own ends. A hook that expects
+  nothing takes a pulse too; `next` then changes nothing.
 - **The quiet line.** Once a minute the server looks for live hooks whose `expected_by` has
   passed. For each it writes one message in the hook's channel, with the hook as its author: the
   hook's `quiet_text` if it was made with one, else `Hook <name> is quiet: a post was due by
@@ -463,20 +465,23 @@ that the server says when it is late:
   included (422 `secret_in_text`).
 - The server says it once: the hook's `quiet_since` is set with the message, and no more is
   written while it is set. The hook's next post or pulse clears it, so the next silence is spoken
-  for again. Nothing is written when the hook is back; its post says so.
+  for again. Nothing is written when the hook is back (a post brings its own line; a pulse clears
+  `quiet_since` silently and leaves any quiet ask open).
 - **Time the server was away does not count.** The server keeps when it last looked. While no
   server looks, none takes posts either, so when a look comes more than 3 minutes after the one
-  before it, the time between the two is added to `expected_by` of every live hook that is not
-  spoken for and has not posted since the earlier look. A hook that had half an hour left when
-  the server went has half an hour left when it is back; one that has posted since has the time
-  its own post gave it. A restart of some seconds is three looks missed at most and moves no
-  hook's time, so a server that restarts many times a day still speaks for a hook that posts once
-  a day.
+  before it, the missed time is added to `expected_by` of every live hook that is not spoken for
+  and whose last post (or creation) is older than when this server process started (or at/before
+  the earlier look). A hook that posted just before a crash keeps its interval without getting a
+  false quiet line, and one that posted after restart keeps the time its own post gave it. A
+  restart of some seconds is three looks missed at most and moves no hook's time, so a server
+  that restarts many times a day still speaks for a hook that posts once a day.
 - The clock is the database's, for `expected_by` and for the look alike, so a server whose own
   clock is off moves no deadline.
 - For a hook that expects posts, `expected_by` and `quiet_since` change in the transaction that
   writes the post, duplicates too: the look never writes a quiet line after a post it should have
-  seen, and a post answers 2xx only when the hook's time has moved with it.
+  seen, and a post answers 2xx only when the hook's time has moved with it. During a rolling
+  deploy, an older server instance that serves a post updates `last_used_at` without advancing
+  `expected_by`.
 - A revoked hook is never spoken for.
 
 `HookInfo` has `expect_every`, `expected_by` and `quiet_since` for a hook that expects posts, and

@@ -39,7 +39,13 @@ func (w *claimsWorld) expecting(c *core.Caller, name string, every uint32, ask b
 // look runs the server's look for quiet hooks as of at and gives back how many it spoke for.
 func (w *claimsWorld) look(at time.Time) int {
 	w.t.Helper()
-	n, err := w.s.SayQuietHooks(w.ctx, &at)
+	return w.lookFrom(at, nil)
+}
+
+// lookFrom runs SayQuietHooks as of at with startedAt as the server process's start time.
+func (w *claimsWorld) lookFrom(at time.Time, startedAt *time.Time) int {
+	w.t.Helper()
+	n, err := w.s.SayQuietHooks(w.ctx, &at, startedAt)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -216,6 +222,57 @@ func TestTheTimeTheServerWasAwayDoesNotCountAgainstAHook(t *testing.T) {
 	}
 }
 
+// A hook that posted between the last look and a crash lost the whole outage too: crediting every
+// hook whose last stamp is older than the new process's start time (startedAt) keeps it from
+// getting a false quiet line right after restart, while a hook that posted after restart keeps
+// its own fresh deadline.
+func TestAHookThatPostedJustBeforeAnOutageIsNotSpokenForAfterRestart(t *testing.T) {
+	w, fa, alarms, now := quietSetup(t)
+	beforeCrash, _ := w.expecting(fa, "till-1", 3600, true, nil)
+	afterRestart, _ := w.expecting(fa, "till-2", 3600, true, nil)
+	// Last look is at T0 (now). till-1 posts at T0+30s, then the server dies at T0+50s.
+	tPost := now.Add(30 * time.Second)
+	w.exec("update hooks set last_used_at = $2, expected_by = $2::timestamptz + interval '1 hour' where id = $1",
+		beforeCrash.ID, tPost)
+	// The server comes back 5 hours later (startedAt = T0+5h). till-2 posts 10s after start.
+	started := now.Add(5 * time.Hour)
+	w.exec("update hooks set last_used_at = $2, expected_by = $2::timestamptz + interval '1 hour' where id = $1",
+		afterRestart.ID, started.Add(10*time.Second))
+	// First look after restart at T0+5h01m: neither hook is quiet.
+	firstLook := started.Add(time.Minute)
+	if n := w.lookFrom(firstLook, &started); n != 0 || w.newest(alarms) != nil {
+		t.Fatalf("spoke for %d hooks at first look after outage, want 0", n)
+	}
+	// till-1 keeps its full hour (not overshot past 1h from firstLook) and speaks after an hour.
+	if n := w.watch(firstLook, firstLook.Add(59*time.Minute)); n != 0 {
+		t.Fatalf("spoke for %d hooks before either was due", n)
+	}
+	if n := w.watch(firstLook.Add(59*time.Minute), firstLook.Add(62*time.Minute)); n != 2 {
+		t.Fatalf("spoke for %d hooks once both intervals ran out, want 2", n)
+	}
+}
+
+// If the process stayed alive through a database or network pause (startedAt older than the last
+// look), hooks from at or before the last look are still credited.
+func TestADBOutageWithoutProcessRestartStillCreditsHooks(t *testing.T) {
+	w, fa, alarms, now := quietSetup(t)
+	w.expecting(fa, "till-1", 3600, true, nil)
+	startedLongAgo := now.Add(-24 * time.Hour)
+	if n := w.watch(now, now.Add(30*time.Minute)); n != 0 {
+		t.Fatalf("spoke for %d hooks in the first half hour", n)
+	}
+	returned := now.Add(5 * time.Hour)
+	if n := w.lookFrom(returned, &startedLongAgo); n != 0 || w.newest(alarms) != nil {
+		t.Fatalf("spoke for %d hooks right after DB pause, want 0", n)
+	}
+	if n := w.watch(returned, returned.Add(29*time.Minute)); n != 0 {
+		t.Fatalf("spoke for %d hooks before remaining 30m ran out", n)
+	}
+	if n := w.watch(returned.Add(29*time.Minute), returned.Add(31*time.Minute)); n != 1 {
+		t.Fatalf("spoke for %d hooks after remaining 30m ran out, want 1", n)
+	}
+}
+
 func TestAPulseCountsAsAPostAndWritesNothing(t *testing.T) {
 	w, fa, alarms, _ := quietSetup(t)
 	made, token := w.expecting(fa, "till-1", 3600, true, nil)
@@ -278,7 +335,7 @@ func TestAPostAndALookAtOnceNeverSayQuietAfterThePost(t *testing.T) {
 		var postErr, lookErr error
 		var both sync.WaitGroup
 		both.Go(func() { posted, postErr = w.hookPost(token, nil, "till 1 says hello") })
-		both.Go(func() { _, lookErr = w.s.SayQuietHooks(w.ctx, nil) })
+		both.Go(func() { _, lookErr = w.s.SayQuietHooks(w.ctx, nil, nil) })
 		both.Wait()
 		if postErr != nil || lookErr != nil {
 			t.Fatalf("round %d: the post said %v, the look %v", round, postErr, lookErr)

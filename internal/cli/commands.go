@@ -947,6 +947,13 @@ func Hook(ctx context.Context, r *cmdenv.Run, a HookArgs) (cmdenv.Outcome, error
 		ask := !a.NoAsk
 		reply, err := c.CreateHook(ctx, a.Channel, &api.CreateHookRequest{Name: a.Hook, Ask: &ask,
 			ExpectEvery: a.ExpectEvery, QuietText: a.QuietText})
+		if err == nil && a.ExpectEvery != nil && reply.Value.Hook.ExpectEvery == nil {
+			id := reply.Value.Hook.ID
+			if rmErr := c.DeleteHook(ctx, id); rmErr != nil {
+				return cmdenv.Done, cmdenv.Failf("this server does not support --expect-every; it made plain hook %d instead (remove it with `myllra hook rm %d`)", id, id)
+			}
+			return cmdenv.Done, cmdenv.Failf("this server does not support --expect-every (revoked the plain hook %d it made)", id)
+		}
 		return showOnce(r, reply, err, func(v *api.HookResponse) (string, string, error) {
 			hook := &v.Hook
 			if hook.URL == nil {

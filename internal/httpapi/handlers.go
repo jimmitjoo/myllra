@@ -451,11 +451,27 @@ func metrics(s *surface, w http.ResponseWriter, r *http.Request) error {
 // incomingQuery is the query of POST /in/{token}. Other parameters are ignored.
 type incomingQuery struct {
 	Key *string `json:"key,omitempty"`
-	// Pulse makes the post a pulse: the hook is alive, and nothing is written.
-	Pulse bool `json:"pulse,omitempty" serde:"default"`
-	// Next is read only with Pulse: the seconds within which the hook posts again. It is kept
-	// as text here, so that a post that is no pulse may send anything under that name.
-	Next *string `json:"next,omitempty"`
+}
+
+// queryFlag is true only when the query string carries name=true once; other values and repeats
+// are ignored, as unknown query parameters on /in/{token} are.
+func queryFlag(r *http.Request, name string) bool {
+	values := r.URL.Query()[name]
+	return len(values) == 1 && values[0] == "true"
+}
+
+// queryPulseNext reads the next query parameter of a pulse. Only called when pulse=true: a
+// single value is returned for rules.HookNext, none is nil, and repeats are 400 invalid.
+func queryPulseNext(r *http.Request) (*string, error) {
+	values := r.URL.Query()["next"]
+	switch len(values) {
+	case 0:
+		return nil, nil
+	case 1:
+		return &values[0], nil
+	default:
+		return nil, apierr.Invalid("Send at most one next parameter with a pulse.")
+	}
 }
 
 // incoming is POST /in/{token}: 201, or 200 for a duplicate, or 204 for a pulse, whose body is
@@ -479,8 +495,12 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 		}
 		return err
 	}
-	if q.Pulse {
-		if err := s.svc.HookPulse(r.Context(), token, q.Next); err != nil {
+	if queryFlag(r, "pulse") {
+		next, err := queryPulseNext(r)
+		if err != nil {
+			return err
+		}
+		if err := s.svc.HookPulse(r.Context(), token, next); err != nil {
 			return noHook(err)
 		}
 		w.WriteHeader(http.StatusNoContent)

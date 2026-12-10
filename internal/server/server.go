@@ -56,7 +56,7 @@ type Running struct {
 	db   *db.DB
 	// served is closed once the HTTP server stopped serving.
 	served chan struct{}
-	// stopWorkers ends the LISTEN and the workers (webhooks, the purge); workers is done once
+	// stopWorkers ends the LISTEN and the workers (webhooks, the purge, quiet hooks); workers is done once
 	// they returned.
 	stopWorkers context.CancelFunc
 	workers     sync.WaitGroup

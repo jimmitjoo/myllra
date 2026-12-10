@@ -26,13 +26,17 @@ const (
 	// time to look as of instead, for tests; null in the server.
 	lastLookSQL = "select looked_at from hook_watch for update"
 	noteLookSQL = "update hook_watch set looked_at = coalesce($1::timestamptz, now()) returning looked_at"
-	// awayHooksSQL gives back the time no server looked, from $2 to $1, to every live hook that
-	// is not spoken for and has not posted since $2: its post is due that much later. A hook
-	// that has posted since lost nothing, and has its own new time.
+	// awayHooksSQL gives back the time no server looked to every live hook that is not spoken
+	// for and last posted (or was made) before the server started ($3) or at/before the last
+	// look ($2): its post is due that much later, counting from whichever of $2 and the hook's
+	// own last stamp is newer so a hook that posted between the last look and a crash keeps its
+	// interval without overshooting it. A hook that posted after $3 (after restart) lost nothing.
 	awayHooksSQL = `update hooks
-            set expected_by = expected_by + ($1::timestamptz - $2::timestamptz)
+            set expected_by = expected_by + ($1::timestamptz - greatest($2::timestamptz, coalesce(last_used_at, created_at)))
           where revoked_at is null and quiet_since is null and expected_by is not null
-            and coalesce(last_used_at, created_at) <= $2`
+            and (coalesce(last_used_at, created_at) <= $2::timestamptz
+                 or ($3::timestamptz is not null and coalesce(last_used_at, created_at) < $3::timestamptz))`
+	dbNowSQL = "select now()"
 	// overdueHooksSQL is the live hooks whose post was due before $1 and that no one has spoken
 	// for, the longest overdue first.
 	overdueHooksSQL = `select h.id from hooks h
@@ -54,10 +58,12 @@ var errNotQuiet = errors.New("the hook is not quiet any more")
 
 // SayQuietHooks is one look: it writes one message for each live hook whose post is due and that
 // is not spoken for yet, and gives back how many it wrote. The time is the database's; at is a
-// time to look as of instead, for tests, and nil in the server. One hook that fails does not
-// stop the others; its error comes back with the rest joined.
-func (s *Service) SayQuietHooks(ctx context.Context, at *time.Time) (int, error) {
-	now, err := s.noteLook(ctx, at)
+// time to look as of instead, for tests, and nil in the server. startedAt is when this server
+// process started (by the database's clock), so hooks that posted between the previous look and
+// a crash still get the outage credited while hooks that posted after restart do not. One hook
+// that fails does not stop the others; its error comes back with the rest joined.
+func (s *Service) SayQuietHooks(ctx context.Context, at, startedAt *time.Time) (int, error) {
+	now, err := s.noteLook(ctx, at, startedAt)
 	if err != nil {
 		return 0, err
 	}
@@ -88,7 +94,7 @@ func (s *Service) SayQuietHooks(ctx context.Context, at *time.Time) (int, error)
 // it was more than QuietHooksAway ago, no server looked or took posts in between, and that time
 // does not count against the hooks (awayHooksSQL). The row's lock makes one of two servers that
 // look at once do this, and the other find that a look was just made.
-func (s *Service) noteLook(ctx context.Context, at *time.Time) (now time.Time, err error) {
+func (s *Service) noteLook(ctx context.Context, at, startedAt *time.Time) (now time.Time, err error) {
 	err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
 		var before time.Time
 		if err := tx.QueryRow(ctx, lastLookSQL).Scan(&before); err != nil {
@@ -100,7 +106,7 @@ func (s *Service) noteLook(ctx context.Context, at *time.Time) (now time.Time, e
 		if now.Sub(before) <= QuietHooksAway {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, awayHooksSQL, now, before); err != nil {
+		if _, err := tx.Exec(ctx, awayHooksSQL, now, before, startedAt); err != nil {
 			return fmt.Errorf("give the hooks back the time no server looked: %w", err)
 		}
 		return nil
@@ -185,6 +191,10 @@ func quietLine(name string, expectedBy time.Time, lastUsedAt *time.Time) string 
 // WatchQuietHooks is the server's worker that runs SayQuietHooks every QuietHooksEvery until ctx
 // ends. A look that fails is logged, and the next one tries again.
 func (s *Service) WatchQuietHooks(ctx context.Context) {
+	var startedAt *time.Time
+	if t, err := s.dbNow(ctx); err == nil {
+		startedAt = &t
+	}
 	tick := time.NewTicker(QuietHooksEvery)
 	defer tick.Stop()
 	for {
@@ -193,7 +203,12 @@ func (s *Service) WatchQuietHooks(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
-		said, err := s.SayQuietHooks(ctx, nil)
+		if startedAt == nil {
+			if t, err := s.dbNow(ctx); err == nil {
+				startedAt = &t
+			}
+		}
+		said, err := s.SayQuietHooks(ctx, nil, startedAt)
 		if ctx.Err() != nil {
 			return
 		}
@@ -204,4 +219,10 @@ func (s *Service) WatchQuietHooks(ctx context.Context) {
 			s.Log.Info("spoke for hooks that fell quiet", "hooks", said)
 		}
 	}
+}
+
+func (s *Service) dbNow(ctx context.Context) (time.Time, error) {
+	var now time.Time
+	err := s.DB.Pool.QueryRow(ctx, dbNowSQL).Scan(&now)
+	return now, err
 }
