@@ -379,6 +379,133 @@ func TestAPostAndALookAtOnceNeverSayQuietAfterThePost(t *testing.T) {
 	}
 }
 
+// A resolve is a post like any other for a hook that expects posts: it ends the hook's silence
+// and moves its next post on, whether it closes an ask, finds it closed or finds none. The quiet
+// lines, asks without a key, stay open: no resolve speaks of them.
+func TestAResolveCountsAsAPostForAHookThatExpectsPosts(t *testing.T) {
+	w, fa, _, _ := quietSetup(t)
+	made, token := w.expecting(fa, "till-1", 3600, true, nil)
+	disk, cpu := "disk", "cpu"
+	alarm, err := w.hookPost(token, &disk, "disk full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		key    *string
+		closes bool
+	}{{"closes the ask", &disk, true}, {"finds the ask closed", &disk, false}, {"finds no ask", &cpu, false}}
+	for _, c := range cases {
+		w.exec("update hooks set expected_by = now() - interval '1 second' where id = $1", made.ID)
+		if n, err := w.s.SayQuietHooks(w.ctx, nil, nil); err != nil || n != 1 {
+			t.Fatalf("%s: spoke for %d hooks after silence (%v), want 1", c.name, n, err)
+		}
+		over, err := w.s.HookPost(w.ctx, token, c.key, true, []byte("it is over"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if closed := over.Resolved != nil && *over.Resolved == alarm.ID; closed != c.closes {
+			t.Fatalf("%s: the resolve answered %+v", c.name, over)
+		}
+		h := w.listed(fa, "till-1")
+		if h.QuietSince != nil || h.ExpectedBy == nil || !h.ExpectedBy.After(time.Now().Add(59*time.Minute)) {
+			t.Fatalf("%s: the resolve did not clear quiet or move expected_by: %+v", c.name, h)
+		}
+	}
+	open := w.id(`select count(*) from messages m
+	               where m.hook_id = $1 and m.ask and m.dedup_key is null
+	                 and not exists (select 1 from claims c where c.message_id = m.id)`, made.ID)
+	if open != int64(len(cases)) {
+		t.Fatalf("%d quiet lines are open asks, want %d", open, len(cases))
+	}
+}
+
+// The stamp of a hook that expects posts commits with the resolve's line: while the hook's row is
+// held, as the look for quiet hooks holds it when it marks the hook, the line is not there yet.
+// So no look can come between the line and the stamp and speak for a hook that just posted.
+func TestAResolveStampsAHookThatExpectsPostsWithItsLine(t *testing.T) {
+	w, fa, alarms, _ := quietSetup(t)
+	made, token := w.expecting(fa, "till-1", 3600, true, nil)
+	key := "disk"
+	alarm, err := w.hookPost(token, &key, "disk full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The lock an update of the hook takes. It lets the line's insert through, which only
+	// needs the hook to stay.
+	holder, err := w.db.Pool.Begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(w.ctx)
+	if _, err := holder.Exec(w.ctx, "select 1 from hooks where id = $1 for no key update", made.ID); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		answer api.IncomingResponse
+		err    error
+	}
+	resolved := make(chan outcome, 1)
+	go func() {
+		answer, err := w.s.HookPost(w.ctx, token, &key, true, []byte("disk has room again"))
+		resolved <- outcome{answer, err}
+	}()
+	for waiting, deadline := int64(0), time.Now().Add(10*time.Second); waiting == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the resolve never waited for the hook's row")
+		}
+		time.Sleep(10 * time.Millisecond)
+		waiting = w.id(`select count(*) from pg_stat_activity
+		                 where datname = current_database() and wait_event_type = 'Lock'`)
+	}
+	if line := w.newest(alarms); line.ID != alarm.ID {
+		t.Fatalf("message %d is there before the hook is stamped: %q", line.ID, line.Text)
+	}
+	if err := holder.Commit(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := <-resolved
+	if got.err != nil || got.answer.Resolved == nil || *got.answer.Resolved != alarm.ID {
+		t.Fatalf("the resolve answered %+v, %v", got.answer, got.err)
+	}
+	if line := w.newest(alarms); line.ID != got.answer.ID {
+		t.Fatalf("the newest message is %d, want the resolve's line %d", line.ID, got.answer.ID)
+	}
+}
+
+func TestAResolveAndALookAtOnceNeverSayQuietAfterTheResolve(t *testing.T) {
+	w, fa, alarms, _ := quietSetup(t)
+	made, token := w.expecting(fa, "till-1", 3600, true, nil)
+	key := "disk"
+	for round := range 25 {
+		// The alarm is open and unclaimed, so the resolve closes it: it holds the ask's lock and
+		// the claim when it stamps the hook.
+		alarm, err := w.hookPost(token, &key, "disk full")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.exec("update hooks set expected_by = now() - interval '1 second', quiet_since = null where id = $1", made.ID)
+		var over api.IncomingResponse
+		var postErr, lookErr error
+		var both sync.WaitGroup
+		both.Go(func() { over, postErr = w.s.HookPost(w.ctx, token, &key, true, []byte("disk has room again")) })
+		both.Go(func() { _, lookErr = w.s.SayQuietHooks(w.ctx, nil, nil) })
+		both.Wait()
+		if postErr != nil || lookErr != nil {
+			t.Fatalf("round %d: the resolve said %v, the look %v", round, postErr, lookErr)
+		}
+		if over.Resolved == nil || *over.Resolved != alarm.ID {
+			t.Fatalf("round %d: the resolve answered %+v, the alarm is %d", round, over, alarm.ID)
+		}
+		if line := w.newest(alarms); line.ID != over.ID {
+			t.Fatalf("round %d: message %d came after the resolve %d: %q", round, line.ID, over.ID, line.Text)
+		}
+		if h := w.listed(fa, "till-1"); h.QuietSince != nil || !h.ExpectedBy.After(time.Now().Add(59*time.Minute)) {
+			t.Fatalf("round %d: after the resolve the hook is %+v", round, h)
+		}
+	}
+}
+
 func TestWhatAHookMayExpect(t *testing.T) {
 	w, fa, _, _ := quietSetup(t)
 	make := func(name string, every *uint32, text *string) error {

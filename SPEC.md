@@ -477,15 +477,15 @@ that the server says when it is late:
 
 - `expect_every` in the body that makes the hook is the longest it goes between posts, in seconds
   (60 to 604800, else 400 `invalid`). The hook's `expected_by` is when its next post is due: at
-  first `expect_every` after it was made, and after every post to its address, duplicates too,
-  `expect_every` after that post.
+  first `expect_every` after it was made, and after every post to its address, duplicates and
+  posts with `resolve` too, `expect_every` after that post.
 - **The pulse.** `POST /in/{token}?pulse=true` (with `pulse=true` present once; other values and
   repeats are ignored, as unknown query parameters are) says the hook is alive and writes nothing:
-  204, no body, and the body sent is not read. It counts as a post in every other way
-  (`last_used_at`, `expected_by`, the 60 a minute). `next` with it (60 to 604800, present at most
-  once, else 400 `invalid`) is the seconds within which the hook posts again, instead of
-  `expect_every`, this once: a machine that is switched off for the night says so with its last
-  pulse. Without `pulse=true`, `next` is not read, whatever it holds or how many times it appears:
+  204, no body, and the body sent is not read, so a `resolve` sent with a pulse, in the query or
+  the body, does nothing. It counts as a post in every other way (`last_used_at`, `expected_by`,
+  the 60 a minute). `next` with it (60 to 604800, present at most once, else 400 `invalid`) is
+  the seconds within which the hook posts again, instead of `expect_every`, this once: a machine
+  that is switched off for the night says so with its last pulse. Without `pulse=true`, `next` is not read, whatever it holds or how many times it appears:
   a post that is no pulse may send parameters of that name for its own ends. A hook that expects
   nothing takes a pulse too; `next` then changes nothing.
 - **The quiet line.** Once a minute the server looks for live hooks whose `expected_by` has
@@ -494,9 +494,9 @@ that the server says when it is late:
   <time> and none has come.` followed by `Its last post came at <time>.` or `It has never
   posted.` It is an ask if the hook posts asks, and mentions work as in any message, so a
   `quiet_text` such as `@fredrik till 1 is quiet` reaches a person or a skill. Without a mention
-  it reaches those who follow the channel. `quiet_text` needs `expect_every` (400 `invalid`
-  without) and follows the rules for a post's text when the hook is made, a secret in it
-  included (422 `secret_in_text`).
+  it reaches those who follow the channel. It has no `key`, so no `resolve` closes it.
+  `quiet_text` needs `expect_every` (400 `invalid` without) and follows the rules for a post's
+  text when the hook is made, a secret in it included (422 `secret_in_text`).
 - The server says it once: the hook's `quiet_since` is set with the message, and no more is
   written while it is set. The hook's next post or pulse clears it, so the next silence is spoken
   for again. Nothing is written when the hook is back (a post brings its own line; a pulse clears

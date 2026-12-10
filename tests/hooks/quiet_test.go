@@ -120,3 +120,20 @@ func TestAPulseSharesTheHooksRateLimit(t *testing.T) {
 		t.Fatal("rate-limited pulse had no Retry-After header")
 	}
 }
+
+// A pulse is read before the body, so a resolve sent with it, in the query or the body, closes
+// nothing and writes nothing.
+func TestAPulseWithAResolveIsOnlyAPulse(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	fa, path := setup(t, srv)
+	alarm := incoming(t, srv, path, `{"text": "disk full", "key": "disk"}`, http.StatusCreated)
+	srv.Anon().PostRaw(t, path+"?pulse=true&resolve=true&key=disk", []byte(`{"text": "over", "key": "disk", "resolve": true}`)).
+		Expect(t, http.StatusNoContent)
+	if open := openIn(t, fa, "alarms"); len(open) != 1 || open[0] != alarm.ID {
+		t.Fatalf("open asks are %v, want only %d", open, alarm.ID)
+	}
+	if last := lastMessage(t, fa, "alarms"); last.ID != alarm.ID {
+		t.Fatalf("a pulse with a resolve wrote message %d", last.ID)
+	}
+}

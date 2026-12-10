@@ -261,7 +261,7 @@ func (s *Service) HookPost(ctx context.Context, token string, queryKey *string, 
 		if err != nil {
 			return api.IncomingResponse{}, err
 		}
-		s.stampHookUsed(ctx, hook.id)
+		s.stampHookUsed(ctx, hook)
 		s.AfterPublish(ctx, answer.ID, line)
 		return answer, nil
 	}
@@ -304,25 +304,15 @@ func (s *Service) HookPost(ctx context.Context, token string, queryKey *string, 
 		return nil
 	}
 	err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
-		if err := write(tx); err != nil || !hook.expects {
+		if err := write(tx); err != nil {
 			return err
 		}
-		// For a hook that expects posts the stamp commits with the post, duplicates too. The
-		// server's look for quiet hooks takes the same two locks in the same order (the writers'
-		// lock at its insert, then the hook's row), so it either sees this post's stamp and says
-		// nothing, or has spoken before the post was written. And a stamp that fails fails the
-		// post, instead of leaving the hook marked quiet with only a line in the log.
-		if _, err := tx.Exec(ctx, stampHookSQL, hook.id, nil); err != nil {
-			return fmt.Errorf("stamp hook %d: %w", hook.id, err)
-		}
-		return nil
+		return stampExpecting(ctx, tx, hook)
 	})
 	if err != nil {
 		return api.IncomingResponse{}, err
 	}
-	if !hook.expects {
-		s.stampHookUsed(ctx, hook.id)
-	}
+	s.stampHookUsed(ctx, hook)
 	if !answer.Duplicate {
 		// An ask that waits for a person tells them so, as a post by an agent does.
 		s.AfterPublish(ctx, answer.ID, msg)
@@ -343,7 +333,8 @@ var errAskRedacted = errors.New("the ask was redacted while waiting for its lock
 // such ask the line stands alone.
 //
 // It takes the ask's lock first, as Claim, Done and a person's ack do, so none of them crosses
-// it, and the insert takes the writers' lock last, as in Done. Call AfterPublish once it returns.
+// it, and the insert takes the writers' lock after it, as in Done. The row of a hook that expects
+// posts comes last (stampExpecting). Call AfterPublish once it returns.
 func (s *Service) resolveHookAsk(ctx context.Context, hook liveHook, key string, line *NewMessage) (api.IncomingResponse, error) {
 	var answer api.IncomingResponse
 	for {
@@ -354,7 +345,7 @@ func (s *Service) resolveHookAsk(ctx context.Context, hook liveHook, key string,
 			return api.IncomingResponse{}, fmt.Errorf("look for the ask a resolve speaks of: %w", err)
 		}
 		line.ReplyTo = nil
-		err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		write := func(tx pgx.Tx) error {
 			closes := false
 			if hasAsk {
 				under, mayClose, err := lockForResolve(ctx, tx, found)
@@ -389,6 +380,12 @@ func (s *Service) resolveHookAsk(ctx context.Context, hook liveHook, key string,
 			}
 			answer.Resolved = &found
 			return nil
+		}
+		err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
+			if err := write(tx); err != nil {
+				return err
+			}
+			return stampExpecting(ctx, tx, hook)
 		})
 		if errors.Is(err, errAskRedacted) {
 			continue
@@ -427,11 +424,30 @@ func lockForResolve(ctx context.Context, tx pgx.Tx, ask int64) (under, mayClose 
 	return true, person == nil, nil
 }
 
+// stampExpecting stamps a hook that expects posts in tx, so the stamp commits with the post, a
+// duplicate or a resolve too; it does nothing for another hook. The server's look for quiet hooks
+// takes the same two locks in the same order (the writers' lock at its insert, then the hook's
+// row), so it either sees this post's stamp and says nothing, or has spoken before the post was
+// written. And a stamp that fails fails the post, instead of leaving the hook marked quiet with
+// only a line in the log. Call it last in tx, after the insert.
+func stampExpecting(ctx context.Context, tx pgx.Tx, hook liveHook) error {
+	if !hook.expects {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, stampHookSQL, hook.id, nil); err != nil {
+		return fmt.Errorf("stamp hook %d: %w", hook.id, err)
+	}
+	return nil
+}
+
 // stampHookUsed marks a hook that expects no posts as used: only last_used_at, which nothing
 // depends on. It runs outside the insert's transaction, which must stay short, and a failure
-// only goes to the log.
-func (s *Service) stampHookUsed(ctx context.Context, hookID int64) {
-	if _, err := s.DB.Pool.Exec(ctx, stampHookSQL, hookID, nil); err != nil {
+// only goes to the log. A hook that expects posts was stamped with its post (stampExpecting).
+func (s *Service) stampHookUsed(ctx context.Context, hook liveHook) {
+	if hook.expects {
+		return
+	}
+	if _, err := s.DB.Pool.Exec(ctx, stampHookSQL, hook.id, nil); err != nil {
 		s.Log.Warn("could not stamp the hook as used", "error", err.Error())
 	}
 }
