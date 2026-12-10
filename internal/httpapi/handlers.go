@@ -495,10 +495,6 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	q, err := query[incomingQuery](r)
-	if err != nil {
-		return err
-	}
 	// noHook counts a post to an address no live hook has.
 	noHook := func(err error) error {
 		if e, isAPI := errors.AsType[*apierr.Error](err); isAPI && e.Status == http.StatusNotFound {
@@ -518,6 +514,11 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return nil
+	}
+	// Read after the pulse, which has no key: a key it would refuse does not stop a pulse.
+	q, err := query[incomingQuery](r)
+	if err != nil {
+		return err
 	}
 	raw, err := httpx.ReadBody(r)
 	if err != nil {

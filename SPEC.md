@@ -481,11 +481,11 @@ that the server says when it is late:
   posts with `resolve` too, `expect_every` after that post.
 - **The pulse.** `POST /in/{token}?pulse=true` (with `pulse=true` present once; other values and
   repeats are ignored, as unknown query parameters are) says the hook is alive and writes nothing:
-  204, no body, and the body sent is not read, so a `resolve` sent with a pulse, in the query or
-  the body, does nothing. It counts as a post in every other way (`last_used_at`, `expected_by`,
-  the 60 a minute). `next` with it (60 to 604800, present at most once, else 400 `invalid`) is
-  the seconds within which the hook posts again, instead of `expect_every`, this once: a machine
-  that is switched off for the night says so with its last pulse. Without `pulse=true`, `next` is not read, whatever it holds or how many times it appears:
+  204, no body, and neither the body sent nor `key` is read, so a `resolve` sent with a pulse, in
+  the query or the body, does nothing. It counts as a post in every other way (`last_used_at`,
+  `expected_by`, the 60 a minute). `next` with it (60 to 604800, present at most once, else 400
+  `invalid`) is the seconds within which the hook posts again, instead of `expect_every`, this
+  once: a machine that is switched off for the night says so with its last pulse. Without `pulse=true`, `next` is not read, whatever it holds or how many times it appears:
   a post that is no pulse may send parameters of that name for its own ends. A hook that expects
   nothing takes a pulse too; `next` then changes nothing.
 - **The quiet line.** Once a minute the server looks for live hooks whose `expected_by` has

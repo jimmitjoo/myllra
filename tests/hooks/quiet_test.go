@@ -136,4 +136,12 @@ func TestAPulseWithAResolveIsOnlyAPulse(t *testing.T) {
 	if last := lastMessage(t, fa, "alarms"); last.ID != alarm.ID {
 		t.Fatalf("a pulse with a resolve wrote message %d", last.ID)
 	}
+	// What a resolve or a post would refuse is not read either: no key, or the key twice.
+	srv.Anon().PostRaw(t, path+"?pulse=true&resolve=true", nil).Expect(t, http.StatusNoContent)
+	srv.Anon().PostRaw(t, path+"?pulse=true&key=a&key=b", nil).Expect(t, http.StatusNoContent)
+	// Without pulse=true the resolve is a resolve.
+	over := incoming(t, srv, path+"?pulse=false&resolve=true&key=disk", "disk has room again", http.StatusCreated)
+	if over.Resolved == nil || *over.Resolved != alarm.ID {
+		t.Fatalf("the resolve answered %+v, the alarm is %d", over, alarm.ID)
+	}
 }
