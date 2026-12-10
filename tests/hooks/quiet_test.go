@@ -53,8 +53,9 @@ func TestAPulseAnswers204AndWritesNothing(t *testing.T) {
 	if len(resp.Body) != 0 {
 		t.Fatalf("a pulse answered a body: %s", resp.Body)
 	}
-	// A body is not read as a message either.
+	// A body is not read as a message either, and semicolons in other parameters do not drop pulse.
 	srv.Anon().PostRaw(t, path+"?pulse=true&next=7200", []byte("ignored")).Expect(t, http.StatusNoContent)
+	srv.Anon().PostRaw(t, path+"?note=a;b&pulse=true&next=7200", nil).Expect(t, http.StatusNoContent)
 	var read api.MessagesResponse
 	fa.Get(t, "channels/alarms/messages").Expect(t, http.StatusOK).JSON(t, &read)
 	if len(read.Messages) != 0 {
