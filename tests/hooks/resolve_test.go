@@ -164,6 +164,13 @@ func TestStrayResolveQueryValuesAreIgnored(t *testing.T) {
 		t.Fatalf("JSON resolve with stray query answered %+v", over)
 	}
 	closedByHook(t, message(t, fa, alarm.ID), over.ID)
+	// Semicolons in another parameter do not drop resolve=true either.
+	semi := incoming(t, srv, path+"?key=a;b", "semicolon alarm", http.StatusCreated)
+	semiOver := incoming(t, srv, path+"?key=a;b&resolve=true", "semicolon alarm cleared", http.StatusCreated)
+	if semiOver.Resolved == nil || *semiOver.Resolved != semi.ID {
+		t.Fatalf("resolve with semicolon in key answered %+v", semiOver)
+	}
+	closedByHook(t, message(t, fa, semi.ID), semiOver.ID)
 }
 
 func TestAResolveLeavesAnAskHeldByALiveClaim(t *testing.T) {

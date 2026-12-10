@@ -453,10 +453,23 @@ type incomingQuery struct {
 	Key *string `json:"key,omitempty"`
 }
 
+// queryValues returns every value for name from the query string, parsed with jsonx.ParseForm so
+// it agrees with httpx.ReadQuery (splitting only on &, never dropping parameters around ; or
+// malformed percent escapes).
+func queryValues(r *http.Request, name string) []string {
+	var values []string
+	for _, pair := range jsonx.ParseForm(r.URL.RawQuery) {
+		if pair[0] == name {
+			values = append(values, pair[1])
+		}
+	}
+	return values
+}
+
 // queryFlag is true only when the query string carries name=true once; other values and repeats
 // are ignored, as unknown query parameters on /in/{token} are.
 func queryFlag(r *http.Request, name string) bool {
-	values := r.URL.Query()[name]
+	values := queryValues(r, name)
 	return len(values) == 1 && values[0] == "true"
 }
 
