@@ -482,10 +482,11 @@ that the server says when it is late:
   seen, and a post answers 2xx only when the hook's time has moved with it. During a rolling
   deploy, an older server instance that serves a post updates `last_used_at` without advancing
   `expected_by`.
-- A revoked hook is never spoken for.
+- A revoked hook is never spoken for. A quiet line is a regular message in the channel, so once a
+  hook speaks in an otherwise empty channel that channel can no longer be removed.
 
-`HookInfo` has `expect_every`, `expected_by` and `quiet_since` for a hook that expects posts, and
-none of them for one that does not.
+`HookInfo` has `expect_every`, `expected_by`, `quiet_since` (while quiet) and `quiet_text` (when
+set) for a hook that expects posts, and none of them for one that does not.
 
 `GET /api/v1/channels/{channel}/hooks` lists the live hooks without their addresses.
 `DELETE /api/v1/hooks/{id}` revokes one: 204. A hook that is revoked, unknown, or in a channel the

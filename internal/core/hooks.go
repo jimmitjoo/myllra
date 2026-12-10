@@ -27,7 +27,7 @@ const (
          values ($1, $2, $3, $4, $5, $6::integer, now() + $6::integer * interval '1 second', $7)
          returning id, created_at, expected_by`
 	listHooksSQL = `select h.id, h.name, h.ask, a.handle as created_by, h.created_at, h.last_used_at,
-                h.expect_every_secs, h.expected_by, h.quiet_since
+                h.expect_every_secs, h.expected_by, h.quiet_since, h.quiet_text
            from hooks h join agents a on a.id = h.created_by
           where h.channel_id = $1 and h.revoked_at is null
           order by h.id`
@@ -125,6 +125,7 @@ func (s *Service) CreateHook(ctx context.Context, c *Caller, channel string, req
 		CreatedAt:   createdAt.UTC(),
 		ExpectEvery: req.ExpectEvery,
 		ExpectedBy:  timeInUTC(expectedBy),
+		QuietText:   req.QuietText,
 		URL:         &url,
 	}}, nil
 }
@@ -145,7 +146,7 @@ func (s *Service) Hooks(ctx context.Context, c *Caller, channel string) (api.Hoo
 	hooks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.HookInfo, error) {
 		h := api.HookInfo{Channel: ch.Name}
 		err := row.Scan(&h.ID, &h.Name, &h.Ask, &h.CreatedBy, &h.CreatedAt, &h.LastUsedAt,
-			&h.ExpectEvery, &h.ExpectedBy, &h.QuietSince)
+			&h.ExpectEvery, &h.ExpectedBy, &h.QuietSince, &h.QuietText)
 		h.CreatedAt = h.CreatedAt.UTC()
 		if h.LastUsedAt != nil {
 			used := h.LastUsedAt.UTC()

@@ -631,11 +631,13 @@ func TestHookAddPrintsTheAddressAloneOnStandardOutput(t *testing.T) {
 	if ran.Stdout != "" || !strings.Contains(ran.Stderr, "myllra hook rm 7") {
 		t.Fatalf("stdout=%q stderr=%q", ran.Stdout, ran.Stderr)
 	}
-	// An interval the server would refuse never leaves the command line.
+	// An interval the server would refuse, or --quiet-text without --expect-every, never leaves
+	// the command line.
 	f = fake.Start(t)
 	for _, every := range []string{"30s", "8d", "soon"} {
 		run(t, home, f, "hook", "add", "alarms", "grafana", "--expect-every", every).Failed(t)
 	}
+	run(t, home, f, "hook", "add", "alarms", "grafana", "--quiet-text", "quiet").Failed(t)
 	expectNothingSent(t, f)
 }
 

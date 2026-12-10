@@ -20,7 +20,8 @@ func TestAHookThatExpectsPostsSaysSoInTheList(t *testing.T) {
 	var made api.HookResponse
 	fa.Post(t, "channels/alarms/hooks", map[string]any{"name": "till-1", "expect_every": 3600, "quiet_text": "till 1 is quiet"}).
 		Expect(t, http.StatusCreated).JSON(t, &made)
-	if made.Hook.ExpectEvery == nil || *made.Hook.ExpectEvery != 3600 || made.Hook.ExpectedBy == nil || made.Hook.QuietSince != nil {
+	if made.Hook.ExpectEvery == nil || *made.Hook.ExpectEvery != 3600 || made.Hook.ExpectedBy == nil || made.Hook.QuietSince != nil ||
+		made.Hook.QuietText == nil || *made.Hook.QuietText != "till 1 is quiet" {
 		t.Fatalf("the hook is %+v", made.Hook)
 	}
 	fa.Post(t, "channels/alarms/hooks", map[string]any{"name": "plain"}).Expect(t, http.StatusCreated)
@@ -31,7 +32,7 @@ func TestAHookThatExpectsPostsSaysSoInTheList(t *testing.T) {
 	raw := listHooks(t, fa, "alarms")
 	var list api.HooksResponse
 	raw.JSON(t, &list)
-	if len(list.Hooks) != 2 || list.Hooks[0].ExpectEvery == nil || list.Hooks[1].ExpectEvery != nil {
+	if len(list.Hooks) != 2 || list.Hooks[0].ExpectEvery == nil || list.Hooks[0].QuietText == nil || *list.Hooks[0].QuietText != "till 1 is quiet" || list.Hooks[1].ExpectEvery != nil {
 		t.Fatalf("the list is %+v", list.Hooks)
 	}
 	plain, _ := raw.Value(t).AsObject()

@@ -944,6 +944,9 @@ func Hook(ctx context.Context, r *cmdenv.Run, a HookArgs) (cmdenv.Outcome, error
 	}
 	switch a.Name {
 	case "add":
+		if a.QuietText != nil && a.ExpectEvery == nil {
+			return cmdenv.Done, cmdenv.Failf("--quiet-text needs --expect-every")
+		}
 		ask := !a.NoAsk
 		reply, err := c.CreateHook(ctx, a.Channel, &api.CreateHookRequest{Name: a.Hook, Ask: &ask,
 			ExpectEvery: a.ExpectEvery, QuietText: a.QuietText})

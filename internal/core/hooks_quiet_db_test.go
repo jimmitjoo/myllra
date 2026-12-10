@@ -141,6 +141,36 @@ func TestAQuietHookIsSpokenForOnceUntilItPostsAgain(t *testing.T) {
 	}
 }
 
+// A duplicate post (same key while an ask is still open) writes no message, yet counts as a use:
+// it clears quiet_since and pushes expected_by forward atomically.
+func TestADuplicatePostClearsQuietAndMovesExpectedBy(t *testing.T) {
+	w, fa, alarms, now := quietSetup(t)
+	_, token := w.expecting(fa, "till-1", 3600, true, nil)
+	key := "disk"
+	first, err := w.hookPost(token, &key, "disk full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := w.watch(now, now.Add(62*time.Minute)); n != 1 {
+		t.Fatalf("spoke for %d hooks after silence, want 1", n)
+	}
+	if h := w.listed(fa, "till-1"); h.QuietSince == nil {
+		t.Fatalf("hook should be quiet: %+v", h)
+	}
+	dup, err := w.hookPost(token, &key, "disk still full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dup.Duplicate || dup.ID != first.ID {
+		t.Fatalf("expected duplicate of %d, got %+v", first.ID, dup)
+	}
+	h := w.listed(fa, "till-1")
+	if h.QuietSince != nil || h.ExpectedBy == nil || !h.ExpectedBy.After(time.Now().Add(59*time.Minute)) {
+		t.Fatalf("duplicate did not clear quiet or move expected_by: %+v", h)
+	}
+	_ = alarms
+}
+
 func TestAQuietHookSaysItsOwnText(t *testing.T) {
 	w, fa, alarms, now := quietSetup(t)
 	tobias := w.person("tobias", 0)

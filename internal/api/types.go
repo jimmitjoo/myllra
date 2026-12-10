@@ -563,6 +563,9 @@ type HookInfo struct {
 	// QuietSince is when the server wrote that the hook was quiet. Missing while it posts as
 	// expected: the hook's next post or pulse clears it.
 	QuietSince *time.Time `json:"quiet_since,omitempty"`
+	// QuietText is the custom text the server writes when the hook falls quiet. Missing when
+	// the hook expects nothing or uses the server's default line.
+	QuietText *string `json:"quiet_text,omitempty"`
 	// URL is the secret address to post to. Present only in the answer that creates the hook.
 	URL *string `json:"url,omitempty"`
 }
